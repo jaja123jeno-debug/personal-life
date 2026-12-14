@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Home,
@@ -16,7 +17,6 @@ import {
   Plus,
   ArrowRightLeft,
   Trash2,
-  Sparkles,
   Bell,
   BellRing,
   X,
@@ -25,7 +25,6 @@ import {
   Circle,
   Clock,
   Calendar,
-  Flame,
   Archive,
   RotateCcw,
   AlertTriangle,
@@ -33,7 +32,11 @@ import {
   BarChart3,
   Cloud,
   CloudOff,
-  RefreshCw
+  RefreshCw,
+  CloudRain,
+  Sun,
+  MapPin,
+  Repeat
 } from 'lucide-react';
 import { initializeApp, getApps } from 'firebase/app';
 import { getFirestore, doc, setDoc, onSnapshot } from 'firebase/firestore';
@@ -68,6 +71,68 @@ const getLocalDateStr = (offsetDays = 0) => {
   return `${y}-${m}-${day}`;
 };
 
+// ตรวจสอบว่างาน (รวมถึงงานแบบ Repeat) ตรงกับวันที่ targetDateStr หรือไม่
+const isTodoOnDate = (todo, targetDateStr) => {
+  if (!todo.dueDate) return false;
+  if (todo.dueDate === targetDateStr) return true;
+  const repeat = todo.repeat || 'none';
+  if (repeat === 'none') return false;
+  if (targetDateStr < todo.dueDate) return false;
+  if (todo.repeatEndDate && targetDateStr > todo.repeatEndDate) return false;
+
+  const [sy, sm, sd] = todo.dueDate.split('-').map(Number);
+  const [ty, tm, td] = targetDateStr.split('-').map(Number);
+  const startObj = new Date(sy, sm - 1, sd);
+  const targetObj = new Date(ty, tm - 1, td);
+
+  if (repeat === 'daily') return true;
+  if (repeat === 'weekly') return startObj.getDay() === targetObj.getDay();
+  if (repeat === 'monthly') return sd === td;
+  return false;
+};
+
+// ตรวจสอบว่างานเสร็จสมบูรณ์ในวันที่กำหนดหรือไม่ (รองรับแยกสถานะรายวันสำหรับงาน Repeat)
+const isTodoDoneOnDate = (todo, targetDateStr = getLocalDateStr(0)) => {
+  const repeat = todo.repeat || 'none';
+  if (repeat === 'none') {
+    return todo.status === 'completed';
+  }
+  return Array.isArray(todo.completedDates) && todo.completedDates.includes(targetDateStr);
+};
+
+// กำหนดสีและป้ายชื่อตามระดับความสำคัญ (High = แดง, Medium = เหลือง, Low = เขียว)
+const PRIORITY_META = {
+  high: {
+    id: 'high',
+    label: 'High',
+    dotClass: 'bg-red-500',
+    badgeClass: 'bg-red-50 text-red-700 border-red-200',
+    calCardClass: 'bg-red-50 border-red-300 text-red-950',
+    calSubClass: 'text-red-700',
+    emoji: '🔴'
+  },
+  medium: {
+    id: 'medium',
+    label: 'Medium',
+    dotClass: 'bg-amber-400',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    calCardClass: 'bg-amber-50 border-amber-300 text-amber-950',
+    calSubClass: 'text-amber-700',
+    emoji: '🟡'
+  },
+  low: {
+    id: 'low',
+    label: 'Low',
+    dotClass: 'bg-emerald-500',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    calCardClass: 'bg-emerald-50 border-emerald-300 text-emerald-950',
+    calSubClass: 'text-emerald-700',
+    emoji: '🟢'
+  }
+};
+
+const getPriorityMeta = (priority) => PRIORITY_META[priority] || PRIORITY_META.medium;
+
 const formatDueDate = (dateStr) => {
   if (!dateStr) return 'No due date';
   const today = getLocalDateStr(0);
@@ -93,6 +158,7 @@ const isOverdueDate = (dateStr) => {
 const INITIAL_DATA = {
   mileage: 25750,
   fuelCap: 3000,
+  location: { lat: 13.7563, lon: 100.5018, updatedAt: null },
   pockets: {
     fuel: {
       id: 'fuel',
@@ -158,7 +224,10 @@ const INITIAL_DATA = {
       id: 'td1',
       title: 'Refine Personal Life OS workflow',
       status: 'in_progress',
+      priority: 'high',
       dueDate: getLocalDateStr(2),
+      startTime: '19:00',
+      endTime: '20:30',
       remindTime: '21:00',
       remindEnabled: true,
       note: 'Streamline daily finances, bike care, and habits',
@@ -170,22 +239,31 @@ const INITIAL_DATA = {
     },
     {
       id: 'td2',
-      title: 'Weekend pre-shift bike inspection',
+      title: 'Pre-shift bike & tire check',
       status: 'in_progress',
+      priority: 'high',
       dueDate: getLocalDateStr(0),
-      remindTime: '20:30',
+      startTime: '08:30',
+      endTime: '09:00',
+      repeat: 'daily',
+      repeatEndDate: '',
+      completedDates: [],
+      remindTime: '08:15',
       remindEnabled: true,
-      note: 'Ensure smooth rides before peak hours',
+      note: 'Daily safety check before riding',
       subtasks: [
-        { id: 'st5', text: 'Lubricate drive chain', done: true },
-        { id: 'st6', text: 'Top up tire pressure (29 / 33 PSI)', done: false }
+        { id: 'st5', text: 'Check drive chain tension & lube', done: true },
+        { id: 'st6', text: 'Verify tire pressure (29 / 33 PSI)', done: false }
       ]
     },
     {
       id: 'td3',
       title: 'Review study notes & practice coding',
       status: 'not_started',
+      priority: 'medium',
       dueDate: getLocalDateStr(1),
+      startTime: '20:00',
+      endTime: '22:00',
       remindTime: '21:30',
       remindEnabled: true,
       note: 'Deep focus session without distractions',
@@ -198,6 +276,7 @@ const INITIAL_DATA = {
       id: 'td4',
       title: 'Settle monthly mobile data plan',
       status: 'completed',
+      priority: 'low',
       dueDate: getLocalDateStr(-1),
       remindTime: '12:00',
       remindEnabled: false,
@@ -484,6 +563,7 @@ export default function App() {
   // สถานะ UI หลัก
   const [activeTab, setActiveTab] = useState('home'); // 'home' | 'shift' | 'tasks' | 'garage' | 'stats'
   const [showEmergency, setShowEmergency] = useState(false);
+  const [weatherInfo, setWeatherInfo] = useState(null);
   const [toast, setToast] = useState(null);
   const [pushBanner, setPushBanner] = useState(null);
   const [notifPermission, setNotifPermission] = useState(() => {
@@ -501,6 +581,52 @@ export default function App() {
   const [editPartModal, setEditPartModal] = useState(null); // null | 'new' | part object
   const [editMileageModal, setEditMileageModal] = useState(false);
   const [todoModalOpen, setTodoModalOpen] = useState(false);
+  const [todoPrefill, setTodoPrefill] = useState(null);
+  const [editingTodo, setEditingTodo] = useState(null);
+
+  // ดึงตำแหน่ง GPS ปัจจุบันอัตโนมัติ + พยากรณ์อากาศ & โอกาสเกิดฝน (Open-Meteo ฟรี ไม่ต้องใช้ API Key)
+  useEffect(() => {
+    const fetchWeatherForCoords = async (lat, lon) => {
+      try {
+        const res = await fetch(
+          `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current_weather=true&daily=temperature_2m_max,precipitation_probability_max&timezone=auto`
+        );
+        const json = await res.json();
+        const temp = Math.round(
+          json.current_weather?.temperature ?? json.daily?.temperature_2m_max?.[0] ?? 32
+        );
+        const rainProb = Number(json.daily?.precipitation_probability_max?.[0] ?? 0);
+        setWeatherInfo({ temp, rainProb, lat, lon });
+      } catch (err) {
+        console.error('Weather fetch failed:', err);
+      }
+    };
+
+    const fallbackLat = data.location?.lat || 13.7563;
+    const fallbackLon = data.location?.lon || 100.5018;
+    fetchWeatherForCoords(fallbackLat, fallbackLon);
+
+    if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = Number(pos.coords.latitude.toFixed(4));
+          const lon = Number(pos.coords.longitude.toFixed(4));
+          fetchWeatherForCoords(lat, lon);
+          setData((prev) => {
+            if (prev.location?.lat === lat && prev.location?.lon === lon) return prev;
+            return {
+              ...prev,
+              location: { lat, lon, updatedAt: Date.now() }
+            };
+          });
+        },
+        () => {
+          // หากไม่ได้เปิดสิทธิ์ GPS จะใช้พิกัดล่าสุดที่บันทึกไว้หรือกรุงเทพฯ แทน
+        },
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 }
+      );
+    }
+  }, []);
 
   // แสดง Toast แจ้งเตือนสั้นๆ
   const triggerToast = (message, type = 'success') => {
@@ -588,8 +714,8 @@ export default function App() {
       const todayStr = getLocalDateStr(0);
 
       data.todos.forEach((todo) => {
-        const isNotDone = todo.status !== 'completed';
-        const isDueTodayOrUnset = !todo.dueDate || todo.dueDate === todayStr;
+        const isNotDone = !isTodoDoneOnDate(todo, todayStr);
+        const isDueTodayOrUnset = !todo.dueDate || isTodoOnDate(todo, todayStr);
         if (todo.remindEnabled && isNotDone && isDueTodayOrUnset && todo.remindTime === currentHHMM) {
           const firedKey = `notified_${todo.id}_${todayStr}_${currentHHMM}`;
           if (!sessionStorage.getItem(firedKey)) {
@@ -612,98 +738,94 @@ export default function App() {
   const essentialDailyBudget = data.pockets.daily.balance;
 
   // ==========================================
-  // 3. ฟังก์ชันจัดการธุรกรรมและการเงิน
+  // 4. ฟังก์ชันจัดการธุรกรรม การเงิน และรถ
   // ==========================================
   const handleAddExpense = (pocketId, amount, note) => {
-    const numAmount = Number(amount);
-    if (!numAmount || numAmount <= 0) return;
+    const val = Number(amount);
+    if (!val || val <= 0) return;
 
-    const newTx = {
-      id: 'tx_' + Date.now(),
-      type: 'expense',
-      pocketId,
-      amount: numAmount,
-      note: note.trim() || `Spent from ${data.pockets[pocketId].name}`,
-      date: new Date().toISOString()
-    };
-
-    setData((prev) => ({
-      ...prev,
-      pockets: {
-        ...prev.pockets,
-        [pocketId]: {
-          ...prev.pockets[pocketId],
-          balance: Math.max(0, prev.pockets[pocketId].balance - numAmount)
-        }
-      },
-      transactions: [newTx, ...prev.transactions].slice(0, 100)
-    }));
-
+    setData((prev) => {
+      const target = prev.pockets[pocketId];
+      if (!target) return prev;
+      const newTx = {
+        id: 'tx_' + Date.now(),
+        type: 'expense',
+        pocketId,
+        amount: val,
+        note: note?.trim() || `${target.name} expense`,
+        date: new Date().toISOString()
+      };
+      return {
+        ...prev,
+        pockets: {
+          ...prev.pockets,
+          [pocketId]: {
+            ...target,
+            balance: Math.max(0, target.balance - val)
+          }
+        },
+        transactions: [newTx, ...prev.transactions]
+      };
+    });
     setExpenseModalOpen(false);
-    triggerToast(`Deducted ฿${formatBaht(numAmount)} from ${data.pockets[pocketId].name}`);
+    triggerToast(`Recorded -฿${formatBaht(val)}`);
   };
 
   const handleTransferDailyToTreats = () => {
     const leftover = data.pockets.daily.balance;
-    if (leftover <= 0) {
-      triggerToast('No remaining balance in Daily Essentials', 'warn');
-      return;
-    }
+    if (leftover <= 0) return;
 
-    const newTx = {
-      id: 'tx_' + Date.now(),
-      type: 'transfer',
-      fromPocketId: 'daily',
-      toPocketId: 'treats',
-      amount: leftover,
-      note: 'Moved leftover daily budget to Treats',
-      date: new Date().toISOString()
-    };
-
-    setData((prev) => ({
-      ...prev,
-      pockets: {
-        ...prev.pockets,
-        daily: { ...prev.pockets.daily, balance: 0 },
-        treats: { ...prev.pockets.treats, balance: prev.pockets.treats.balance + leftover }
-      },
-      transactions: [newTx, ...prev.transactions].slice(0, 100)
-    }));
-
-    triggerToast(`Moved ฿${formatBaht(leftover)} to Treats & Dining`);
+    setData((prev) => {
+      const amt = prev.pockets.daily.balance;
+      if (amt <= 0) return prev;
+      const newTx = {
+        id: 'tx_' + Date.now(),
+        type: 'transfer',
+        pocketId: 'treats',
+        amount: amt,
+        note: `Rolled over ฿${formatBaht(amt)} from Daily to Treats`,
+        date: new Date().toISOString()
+      };
+      return {
+        ...prev,
+        pockets: {
+          ...prev.pockets,
+          daily: { ...prev.pockets.daily, balance: 0 },
+          treats: { ...prev.pockets.treats, balance: prev.pockets.treats.balance + amt }
+        },
+        transactions: [newTx, ...prev.transactions]
+      };
+    });
+    triggerToast(`Transferred ฿${formatBaht(leftover)} to Treats`);
   };
 
   const handleUndoTransaction = (tx) => {
     setData((prev) => {
       const updatedPockets = { ...prev.pockets };
-
-      if (tx.type === 'expense' || tx.type === 'maintenance') {
-        if (updatedPockets[tx.pocketId]) {
-          updatedPockets[tx.pocketId] = {
-            ...updatedPockets[tx.pocketId],
-            balance: updatedPockets[tx.pocketId].balance + tx.amount
-          };
-        }
-      } else if (tx.type === 'transfer') {
-        if (updatedPockets[tx.fromPocketId] && updatedPockets[tx.toPocketId]) {
-          updatedPockets[tx.fromPocketId] = {
-            ...updatedPockets[tx.fromPocketId],
-            balance: updatedPockets[tx.fromPocketId].balance + tx.amount
-          };
-          updatedPockets[tx.toPocketId] = {
-            ...updatedPockets[tx.toPocketId],
-            balance: Math.max(0, updatedPockets[tx.toPocketId].balance - tx.amount)
-          };
-        }
+      if ((tx.type === 'expense' || tx.type === 'maintenance') && tx.pocketId && updatedPockets[tx.pocketId]) {
+        updatedPockets[tx.pocketId] = {
+          ...updatedPockets[tx.pocketId],
+          balance: updatedPockets[tx.pocketId].balance + Number(tx.amount || 0)
+        };
       } else if (tx.type === 'shift' && tx.splits) {
         Object.entries(tx.splits).forEach(([pid, amt]) => {
           if (updatedPockets[pid]) {
             updatedPockets[pid] = {
               ...updatedPockets[pid],
-              balance: Math.max(0, updatedPockets[pid].balance - amt)
+              balance: Math.max(0, updatedPockets[pid].balance - Number(amt || 0))
             };
           }
         });
+      } else if (tx.type === 'transfer' && tx.pocketId === 'treats') {
+        const amt = Number(tx.amount || 0);
+        updatedPockets.treats = {
+          ...updatedPockets.treats,
+          balance: Math.max(0, updatedPockets.treats.balance - amt)
+        };
+        updatedPockets.daily = {
+          ...updatedPockets.daily,
+          balance: updatedPockets.daily.balance + amt
+        };
       }
 
       return {
@@ -712,171 +834,145 @@ export default function App() {
         transactions: prev.transactions.filter((item) => item.id !== tx.id)
       };
     });
-
-    triggerToast('Entry undone and balance restored');
+    triggerToast('Entry undone');
   };
 
   const handleCloseShift = (income, newMileage, splits) => {
-    const numIncome = Number(income);
-    const numMileage = Number(newMileage);
+    const netIncome = Number(income);
+    if (!netIncome || netIncome <= 0) return;
+    const odo = Number(newMileage) || data.mileage;
 
-    const newFuelBalance = data.pockets.fuel.balance + (splits.fuel || 0);
-    const excess = newFuelBalance - data.fuelCap;
-
-    const newTx = {
-      id: 'tx_' + Date.now(),
-      type: 'shift',
-      amount: numIncome,
-      splits,
-      note: `Shift closed (+฿${formatBaht(numIncome)})`,
-      date: new Date().toISOString()
-    };
+    let overflowExcess = 0;
 
     setData((prev) => {
       const nextPockets = { ...prev.pockets };
-      Object.entries(splits).forEach(([pid, amt]) => {
+      POCKET_ORDER.forEach((pid) => {
+        const addAmt = Number(splits[pid] || 0);
         nextPockets[pid] = {
           ...nextPockets[pid],
-          balance: nextPockets[pid].balance + amt
+          balance: nextPockets[pid].balance + addAmt
         };
       });
 
+      if (nextPockets.fuel.balance > prev.fuelCap) {
+        overflowExcess = nextPockets.fuel.balance - prev.fuelCap;
+      }
+
+      const newTx = {
+        id: 'tx_' + Date.now(),
+        type: 'shift',
+        amount: netIncome,
+        splits,
+        note: `Shift closed (+฿${formatBaht(netIncome)})`,
+        date: new Date().toISOString()
+      };
+
       return {
         ...prev,
-        mileage: numMileage >= prev.mileage ? numMileage : prev.mileage,
+        mileage: Math.max(prev.mileage, odo),
         pockets: nextPockets,
-        transactions: [newTx, ...prev.transactions].slice(0, 100)
+        transactions: [newTx, ...prev.transactions]
       };
     });
 
-    triggerToast(`Shift closed — ฿${formatBaht(numIncome)} allocated`);
+    setActiveTab('home');
+    triggerToast(`Allocated +฿${formatBaht(netIncome)} across pockets`);
 
-    if (excess > 0) {
-      setCapOverflowModal({ excess });
-    } else {
-      setActiveTab('home');
+    if (overflowExcess > 0) {
+      setCapOverflowModal({ excess: overflowExcess });
     }
   };
 
   const handleResolveCapOverflow = (mode) => {
     if (!capOverflowModal) return;
-    const { excess } = capOverflowModal;
+    const excess = capOverflowModal.excess;
 
-    if (mode === 'keep') {
-      setCapOverflowModal(null);
-      setActiveTab('home');
-      triggerToast('Kept surplus in Bike & Fuel pocket');
-      return;
+    if (mode !== 'keep') {
+      setData((prev) => {
+        const halfEmer = Math.ceil(excess / 2);
+        const halfTreats = excess - halfEmer;
+        const addEmer = mode === 'all_emergency' ? excess : halfEmer;
+        const addTreats = mode === 'split_50_50' ? halfTreats : 0;
+
+        return {
+          ...prev,
+          pockets: {
+            ...prev.pockets,
+            fuel: {
+              ...prev.pockets.fuel,
+              balance: Math.max(0, prev.pockets.fuel.balance - excess)
+            },
+            emergency: {
+              ...prev.pockets.emergency,
+              balance: prev.pockets.emergency.balance + addEmer
+            },
+            treats: {
+              ...prev.pockets.treats,
+              balance: prev.pockets.treats.balance + addTreats
+            }
+          }
+        };
+      });
+      triggerToast('Maintenance surplus reallocated');
     }
-
-    if (mode === 'all_emergency') {
-      const newTx = {
-        id: 'tx_' + Date.now(),
-        type: 'transfer',
-        fromPocketId: 'fuel',
-        toPocketId: 'emergency',
-        amount: excess,
-        note: 'Moved bike fund surplus to Emergency Reserve',
-        date: new Date().toISOString()
-      };
-
-      setData((prev) => ({
-        ...prev,
-        pockets: {
-          ...prev.pockets,
-          fuel: { ...prev.pockets.fuel, balance: prev.pockets.fuel.balance - excess },
-          emergency: { ...prev.pockets.emergency, balance: prev.pockets.emergency.balance + excess }
-        },
-        transactions: [newTx, ...prev.transactions].slice(0, 100)
-      }));
-      triggerToast(`Transferred ฿${formatBaht(excess)} to Emergency Reserve`);
-    } else if (mode === 'split_50_50') {
-      const halfEmergency = Math.ceil(excess / 2);
-      const halfTreats = excess - halfEmergency;
-
-      const tx1 = {
-        id: 'tx_' + Date.now() + '_1',
-        type: 'transfer',
-        fromPocketId: 'fuel',
-        toPocketId: 'emergency',
-        amount: halfEmergency,
-        note: 'Bike surplus split (50% Emergency)',
-        date: new Date().toISOString()
-      };
-      const tx2 = {
-        id: 'tx_' + Date.now() + '_2',
-        type: 'transfer',
-        fromPocketId: 'fuel',
-        toPocketId: 'treats',
-        amount: halfTreats,
-        note: 'Bike surplus split (50% Treats)',
-        date: new Date().toISOString()
-      };
-
-      setData((prev) => ({
-        ...prev,
-        pockets: {
-          ...prev.pockets,
-          fuel: { ...prev.pockets.fuel, balance: prev.pockets.fuel.balance - excess },
-          emergency: { ...prev.pockets.emergency, balance: prev.pockets.emergency.balance + halfEmergency },
-          treats: { ...prev.pockets.treats, balance: prev.pockets.treats.balance + halfTreats }
-        },
-        transactions: [tx2, tx1, ...prev.transactions].slice(0, 100)
-      }));
-      triggerToast(`Split surplus: ฿${formatBaht(halfEmergency)} saved, ฿${formatBaht(halfTreats)} to Treats`);
-    }
-
     setCapOverflowModal(null);
-    setActiveTab('home');
   };
 
-  // ==========================================
-  // 4. ฟังก์ชันจัดการอู่รถและอะไหล่
-  // ==========================================
+  const handleToggleWeekly = (id) => {
+    setData((prev) => ({
+      ...prev,
+      weeklyChecks: prev.weeklyChecks.map((w) => (w.id === id ? { ...w, done: !w.done } : w))
+    }));
+  };
+
+  const handleResetWeekly = () => {
+    setData((prev) => ({
+      ...prev,
+      weeklyChecks: prev.weeklyChecks.map((w) => ({ ...w, done: false }))
+    }));
+    triggerToast('Weekly checklist reset');
+  };
+
   const handleReplacePart = (part, replacedMileage, cost) => {
-    const numMileage = Number(replacedMileage) || data.mileage;
-    const numCost = Number(cost) || 0;
+    const odo = Number(replacedMileage) || data.mileage;
+    const serviceCost = Number(cost) || 0;
 
     setData((prev) => {
       const updatedParts = prev.parts.map((p) =>
-        p.id === part.id ? { ...p, lastMileage: numMileage } : p
+        p.id === part.id ? { ...p, lastMileage: odo } : p
       );
+      const nextFuelBal =
+        serviceCost > 0 ? Math.max(0, prev.pockets.fuel.balance - serviceCost) : prev.pockets.fuel.balance;
 
-      let updatedPockets = prev.pockets;
-      let updatedTxs = prev.transactions;
-
-      if (numCost > 0) {
-        updatedPockets = {
-          ...prev.pockets,
-          fuel: {
-            ...prev.pockets.fuel,
-            balance: Math.max(0, prev.pockets.fuel.balance - numCost)
-          }
-        };
-        updatedTxs = [
-          {
-            id: 'tx_' + Date.now(),
-            type: 'maintenance',
-            pocketId: 'fuel',
-            amount: numCost,
-            note: `Serviced ${part.name} (${formatBaht(numMileage)} km)`,
-            date: new Date().toISOString()
-          },
-          ...prev.transactions
-        ].slice(0, 100);
-      }
+      const nextTransactions =
+        serviceCost > 0
+          ? [
+              {
+                id: 'tx_' + Date.now(),
+                type: 'maintenance',
+                pocketId: 'fuel',
+                amount: serviceCost,
+                note: `Service: ${part.name}`,
+                date: new Date().toISOString()
+              },
+              ...prev.transactions
+            ]
+          : prev.transactions;
 
       return {
         ...prev,
-        mileage: Math.max(prev.mileage, numMileage),
+        mileage: Math.max(prev.mileage, odo),
         parts: updatedParts,
-        pockets: updatedPockets,
-        transactions: updatedTxs
+        pockets: {
+          ...prev.pockets,
+          fuel: { ...prev.pockets.fuel, balance: nextFuelBal }
+        },
+        transactions: nextTransactions
       };
     });
 
     setReplacePartModal(null);
-    triggerToast(`Updated service cycle for ${part.name}`);
+    triggerToast(`${part.name} cycle reset`);
   };
 
   const handleSavePart = (partObj) => {
@@ -897,28 +993,11 @@ export default function App() {
       parts: prev.parts.filter((p) => p.id !== partId)
     }));
     setEditPartModal(null);
-    triggerToast('Maintenance item removed');
-  };
-
-  const handleToggleWeekly = (id) => {
-    setData((prev) => ({
-      ...prev,
-      weeklyChecks: prev.weeklyChecks.map((w) =>
-        w.id === id ? { ...w, done: !w.done } : w
-      )
-    }));
-  };
-
-  const handleResetWeekly = () => {
-    setData((prev) => ({
-      ...prev,
-      weeklyChecks: prev.weeklyChecks.map((w) => ({ ...w, done: false }))
-    }));
-    triggerToast('Weekly checklist reset');
+    triggerToast('Maintenance item deleted');
   };
 
   // ==========================================
-  // 4.5 ฟังก์ชันจัดการ To-Do List (สถานะ + Sub-tasks) & Habits
+  // 4.5 ฟังก์ชันจัดการ To-Do List (สถานะ + Repeat แยกรายวัน + Edit/Delete) & Habits
   // ==========================================
   const handleAddTodo = (newTodo) => {
     setData((prev) => ({
@@ -926,6 +1005,7 @@ export default function App() {
       todos: [
         {
           id: 'td_' + Date.now(),
+          completedDates: [],
           ...newTodo
         },
         ...prev.todos
@@ -935,11 +1015,37 @@ export default function App() {
     triggerToast(`Added "${newTodo.title}"`);
   };
 
-  const handleChangeTodoStatus = (id, nextStatus) => {
+  const handleUpdateTodo = (updatedTodo) => {
+    setData((prev) => ({
+      ...prev,
+      todos: prev.todos.map((t) => (t.id === updatedTodo.id ? { ...t, ...updatedTodo } : t))
+    }));
+    setEditingTodo(null);
+    triggerToast(`Updated "${updatedTodo.title}"`);
+  };
+
+  const handleChangeTodoStatus = (id, nextStatus, targetDateStr = getLocalDateStr(0)) => {
     setData((prev) => ({
       ...prev,
       todos: prev.todos.map((t) => {
         if (t.id !== id) return t;
+        const isRepeat = t.repeat && t.repeat !== 'none';
+
+        // กรณีเป็นงาน Repeat: เก็บหรือลบวันที่ทำเสร็จแยกเฉพาะวันนั้นๆ ไม่กระทบวันอื่น
+        if (isRepeat) {
+          const prevDates = Array.isArray(t.completedDates) ? t.completedDates : [];
+          if (nextStatus === 'completed') {
+            const nextDates = prevDates.includes(targetDateStr)
+              ? prevDates
+              : [...prevDates, targetDateStr];
+            return { ...t, completedDates: nextDates };
+          } else {
+            const nextDates = prevDates.filter((d) => d !== targetDateStr);
+            return { ...t, completedDates: nextDates, status: nextStatus };
+          }
+        }
+
+        // กรณีเป็นงานปกติ (ไม่ Repeat)
         let nextSubtasks = t.subtasks || [];
         if (nextStatus === 'completed' && nextSubtasks.length > 0) {
           nextSubtasks = nextSubtasks.map((st) => ({ ...st, done: true }));
@@ -952,7 +1058,7 @@ export default function App() {
       })
     }));
     if (nextStatus === 'completed') {
-      triggerToast('Completed and archived');
+      triggerToast('Completed for this date');
     } else if (nextStatus === 'in_progress') {
       triggerToast('Moved to In Progress');
     }
@@ -1149,6 +1255,7 @@ export default function App() {
           {activeTab === 'home' && (
             <HomeTab
               data={data}
+              weatherInfo={weatherInfo}
               essentialDailyBudget={essentialDailyBudget}
               showEmergency={showEmergency}
               setShowEmergency={setShowEmergency}
@@ -1198,7 +1305,11 @@ export default function App() {
                   'tasks'
                 );
               }}
-              onOpenAddTodo={() => setTodoModalOpen(true)}
+              onOpenAddTodo={(prefill = null) => {
+                setTodoPrefill(prefill);
+                setTodoModalOpen(true);
+              }}
+              onOpenEditTodo={(todo) => setEditingTodo(todo)}
               onChangeStatus={handleChangeTodoStatus}
               onToggleSubtask={handleToggleSubtask}
               onAddSubtask={handleAddSubtask}
@@ -1273,7 +1384,7 @@ export default function App() {
           >
             <ListTodo className="w-4 h-4" />
             <span className="text-[10px] tracking-wide">Tasks</span>
-            {data.todos.some((t) => t.status !== 'completed') && (
+            {data.todos.some((t) => !isTodoDoneOnDate(t, getLocalDateStr(0))) && (
               <span className="absolute top-1.5 right-2.5 w-1.5 h-1.5 rounded-full bg-zinc-900" />
             )}
           </button>
@@ -1371,9 +1482,28 @@ export default function App() {
         )}
 
         {todoModalOpen && (
-          <AddTodoModal
-            onClose={() => setTodoModalOpen(false)}
-            onAdd={handleAddTodo}
+          <TodoFormModal
+            prefill={todoPrefill}
+            onClose={() => {
+              setTodoModalOpen(false);
+              setTodoPrefill(null);
+            }}
+            onSubmit={(newTodo) => {
+              handleAddTodo(newTodo);
+              setTodoPrefill(null);
+            }}
+          />
+        )}
+
+        {editingTodo && (
+          <TodoFormModal
+            initialTodo={editingTodo}
+            onClose={() => setEditingTodo(null)}
+            onSubmit={(updated) => handleUpdateTodo(updated)}
+            onDelete={(id) => {
+              handleDeleteTodo(id);
+              setEditingTodo(null);
+            }}
           />
         )}
       </div>
@@ -1383,14 +1513,10 @@ export default function App() {
 
 // ==========================================
 // 5. แท็บ 1: Today (Minimal White & Gray Layout)
-//    ลำดับ: 1. ยอดเงินที่ใช้ได้วันนี้ (ไม่รวมงบฟุ่มเฟือย)
-//          2. ปุ่มลัด
-//          3. งานที่ต้องทำ
-//          4. แจ้งเตือนเปลี่ยนอะไหล่ (แสดงเฉพาะเมื่อถึงเวลาเปลี่ยน)
-//          5. กระเป๋าเงินและประวัติ (พับเก็บเพื่อความคลีน)
 // ==========================================
 function HomeTab({
   data,
+  weatherInfo,
   essentialDailyBudget,
   showEmergency,
   setShowEmergency,
@@ -1408,7 +1534,8 @@ function HomeTab({
 }) {
   const [showPockets, setShowPockets] = useState(false);
   const fuelPercent = Math.min(100, Math.round((data.pockets.fuel.balance / data.fuelCap) * 100));
-  const activeTodos = data.todos.filter((t) => t.status !== 'completed');
+  const todayStr = getLocalDateStr(0);
+  const activeTodos = data.todos.filter((t) => !isTodoDoneOnDate(t, todayStr));
 
   const todayFormatted = new Date().toLocaleDateString('en-US', {
     weekday: 'short',
@@ -1467,6 +1594,33 @@ function HomeTab({
           </button>
         </div>
       </div>
+
+      {/* การ์ดสภาพอากาศ GPS & โอกาสเกิดฝนวันนี้ */}
+      {weatherInfo && (
+        <div className="bg-white rounded-2xl px-4 py-3 border border-zinc-200/80 flex items-center justify-between text-xs">
+          <div className="flex items-center gap-2.5">
+            {weatherInfo.rainProb >= 40 ? (
+              <CloudRain className="w-4 h-4 text-zinc-900 shrink-0" />
+            ) : (
+              <Sun className="w-4 h-4 text-zinc-700 shrink-0" />
+            )}
+            <div>
+              <span className="font-semibold text-zinc-900">{weatherInfo.temp}°C Today</span>
+              <span className="text-zinc-400 mx-1.5">•</span>
+              <span
+                className={
+                  weatherInfo.rainProb >= 40 ? 'font-semibold text-zinc-900' : 'text-zinc-500'
+                }
+              >
+                Rain chance {weatherInfo.rainProb}%
+              </span>
+            </div>
+          </div>
+          <span className="text-[10px] text-zinc-400 flex items-center gap-1">
+            <MapPin className="w-3 h-3" /> GPS
+          </span>
+        </div>
+      )}
 
       {/* 1. ยอดเงินที่ใช้ได้วันนี้ (เฉพาะ Daily Essentials ไม่รวม Treats/ฟุ่มเฟือย) */}
       <div className="bg-white rounded-3xl p-6 border border-zinc-200/80 shadow-[0_2px_12px_rgba(0,0,0,0.02)]">
@@ -1551,6 +1705,7 @@ function HomeTab({
               const subs = todo.subtasks || [];
               const doneSubs = subs.filter((s) => s.done).length;
               const pct = subs.length > 0 ? Math.round((doneSubs / subs.length) * 100) : 0;
+              const prio = getPriorityMeta(todo.priority);
 
               return (
                 <div
@@ -1558,13 +1713,16 @@ function HomeTab({
                   className="p-3 rounded-2xl bg-zinc-50/80 border border-zinc-100 flex items-center justify-between gap-2.5"
                 >
                   <button
-                    onClick={() => onChangeTodoStatus(todo.id, 'completed')}
+                    onClick={() => onChangeTodoStatus(todo.id, 'completed', todayStr)}
                     className="flex items-center gap-3 min-w-0 text-left flex-1 group"
                     title="Mark complete"
                   >
                     <Circle className="w-4 h-4 text-zinc-300 group-hover:text-zinc-900 shrink-0 transition" />
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-zinc-800 truncate">{todo.title}</p>
+                      <div className="flex items-center gap-1.5">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${prio.dotClass}`} />
+                        <p className="text-xs font-medium text-zinc-800 truncate">{todo.title}</p>
+                      </div>
                       <div className="flex items-center gap-2 mt-1">
                         <span className="text-[10px] text-zinc-500">
                           {todo.status === 'in_progress' ? 'In Progress' : 'Not Started'}
@@ -1572,12 +1730,12 @@ function HomeTab({
                         {todo.dueDate && (
                           <span
                             className={`text-[10px] flex items-center gap-0.5 ${
-                              isOverdueDate(todo.dueDate)
+                              isOverdueDate(todo.dueDate) && (!todo.repeat || todo.repeat === 'none')
                                 ? 'text-zinc-900 font-semibold'
                                 : 'text-zinc-400'
                             }`}
                           >
-                            • {formatDueDate(todo.dueDate)}
+                            • {todo.repeat && todo.repeat !== 'none' ? `Repeats ${todo.repeat}` : formatDueDate(todo.dueDate)}
                           </span>
                         )}
                       </div>
@@ -1772,642 +1930,7 @@ function HomeTab({
 }
 
 // ==========================================
-// 5.5 แท็บกราฟแท่งสรุปการใช้เงินรายเดือน (StatsTab)
-// ==========================================
-function StatsTab({ transactions, pockets, onOpenExpense }) {
-  const [monthOffset, setMonthOffset] = useState(0); // 0 = เดือนปัจจุบัน, 1 = เดือนที่แล้ว
-
-  // คำนวณเดือนและปีที่เลือก
-  const targetDate = useMemo(() => {
-    const d = new Date();
-    d.setDate(1);
-    d.setMonth(d.getMonth() - monthOffset);
-    return d;
-  }, [monthOffset]);
-
-  const monthLabel = targetDate.toLocaleDateString('en-US', {
-    month: 'long',
-    year: 'numeric'
-  });
-
-  // กรองรายการเฉพาะเดือนที่เลือก และสรุปยอดรายรับ-รายจ่ายแยกตามกระเป๋า
-  const summary = useMemo(() => {
-    const targetYear = targetDate.getFullYear();
-    const targetMonth = targetDate.getMonth();
-
-    const byPocket = {
-      daily: 0,
-      fuel: 0,
-      treats: 0,
-      bills: 0,
-      emergency: 0
-    };
-
-    let totalSpent = 0;
-    let totalEarned = 0;
-    const monthExpenses = [];
-
-    transactions.forEach((tx) => {
-      const txDate = new Date(tx.date);
-      if (txDate.getFullYear() !== targetYear || txDate.getMonth() !== targetMonth) return;
-
-      if (tx.type === 'expense' || tx.type === 'maintenance') {
-        const pid = tx.pocketId || 'daily';
-        byPocket[pid] = (byPocket[pid] || 0) + Number(tx.amount || 0);
-        totalSpent += Number(tx.amount || 0);
-        monthExpenses.push(tx);
-      } else if (tx.type === 'shift') {
-        totalEarned += Number(tx.amount || 0);
-      }
-    });
-
-    // จัดเรียงหมวดหมู่จากใช้จ่ายมากไปน้อย
-    const categories = POCKET_ORDER.map((pid) => ({
-      id: pid,
-      name: pockets[pid].name,
-      amount: byPocket[pid] || 0,
-      percent: totalSpent > 0 ? Math.round(((byPocket[pid] || 0) / totalSpent) * 100) : 0
-    })).sort((a, b) => b.amount - a.amount);
-
-    const maxAmount = Math.max(...categories.map((c) => c.amount), 1);
-
-    return {
-      totalSpent,
-      totalEarned,
-      netFlow: totalEarned - totalSpent,
-      categories,
-      maxAmount,
-      monthExpenses
-    };
-  }, [transactions, pockets, targetDate]);
-
-  // เฉดสีเทา-ดำไล่ระดับสำหรับกราฟแท่ง Minimal
-  const barShades = ['bg-zinc-900', 'bg-zinc-700', 'bg-zinc-500', 'bg-zinc-400', 'bg-zinc-300'];
-
-  return (
-    <div className="p-5 space-y-5">
-      {/* Header + ตัวเลือกเดือน */}
-      <div className="flex items-center justify-between pt-1">
-        <div>
-          <p className="text-[11px] uppercase tracking-widest text-zinc-400 font-medium">
-            Analytics
-          </p>
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Monthly Spending</h1>
-        </div>
-
-        <div className="flex items-center gap-1 bg-white border border-zinc-200/80 rounded-full px-2 py-1">
-          <button
-            onClick={() => setMonthOffset((m) => m + 1)}
-            className="p-1 text-zinc-500 hover:text-zinc-900 rounded-full"
-            title="Previous month"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
-          <span className="text-xs font-medium text-zinc-800 px-1.5 min-w-[96px] text-center">
-            {monthLabel}
-          </span>
-          <button
-            onClick={() => setMonthOffset((m) => Math.max(0, m - 1))}
-            disabled={monthOffset === 0}
-            className="p-1 text-zinc-500 hover:text-zinc-900 disabled:opacity-30 rounded-full"
-            title="Next month"
-          >
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* การ์ดสรุปยอดใช้จ่ายรวม & รายรับประจำเดือน */}
-      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-4">
-        <div className="flex items-start justify-between">
-          <div>
-            <p className="text-xs font-medium text-zinc-500">Total Spent in {monthLabel}</p>
-            <div className="mt-1.5 flex items-baseline gap-1">
-              <span className="text-lg text-zinc-400">฿</span>
-              <span className="text-3xl font-semibold tracking-tight text-zinc-900">
-                {formatBaht(summary.totalSpent)}
-              </span>
-            </div>
-          </div>
-          <button
-            onClick={onOpenExpense}
-            className="px-3 py-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-800 text-xs font-medium flex items-center gap-1 transition"
-          >
-            <Plus className="w-3.5 h-3.5" /> Expense
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 pt-3 border-t border-zinc-100 text-xs">
-          <div>
-            <span className="text-zinc-400 block text-[11px]">Shift Income</span>
-            <span className="font-semibold text-zinc-900 mt-0.5 block">
-              +฿{formatBaht(summary.totalEarned)}
-            </span>
-          </div>
-          <div>
-            <span className="text-zinc-400 block text-[11px]">Net Saved</span>
-            <span
-              className={`font-semibold mt-0.5 block ${
-                summary.netFlow >= 0 ? 'text-zinc-900' : 'text-zinc-500'
-              }`}
-            >
-              {summary.netFlow >= 0
-                ? `+฿${formatBaht(summary.netFlow)}`
-                : `-฿${formatBaht(Math.abs(summary.netFlow))}`}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* กราฟแท่งแนวตั้ง (Vertical Bar Chart) เปรียบเทียบทุกหมวดหมู่ */}
-      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-900">Spending by Category</h2>
-            <p className="text-[11px] text-zinc-400">Breakdown across MAKE Cloud Pockets</p>
-          </div>
-        </div>
-
-        {summary.totalSpent === 0 ? (
-          <div className="py-10 text-center space-y-1">
-            <p className="text-xs font-medium text-zinc-500">No expenses logged this month</p>
-            <p className="text-[11px] text-zinc-400">Record daily expenses to visualize your breakdown</p>
-          </div>
-        ) : (
-          <>
-            {/* กราฟแท่ง 5 คอลัมน์ */}
-            <div className="pt-4 pb-2 px-1 border-b border-zinc-100">
-              <div className="grid grid-cols-5 gap-2.5 items-end h-40">
-                {summary.categories.map((cat, idx) => {
-                  const heightPct =
-                    cat.amount > 0 ? Math.max(12, Math.round((cat.amount / summary.maxAmount) * 100)) : 4;
-                  const shortLabel = cat.name.split(' ')[0];
-
-                  return (
-                    <div key={cat.id} className="flex flex-col items-center h-full justify-end">
-                      <span className="text-[10px] font-semibold text-zinc-700 mb-1.5">
-                        {cat.amount > 0 ? `฿${formatBaht(cat.amount)}` : '฿0'}
-                      </span>
-                      <div className="w-full max-w-[36px] bg-zinc-100 rounded-t-xl h-28 flex items-end overflow-hidden">
-                        <div
-                          className={`w-full rounded-t-xl transition-all duration-500 ${
-                            cat.amount > 0 ? barShades[idx % barShades.length] : 'bg-zinc-200'
-                          }`}
-                          style={{ height: `${heightPct}%` }}
-                        />
-                      </div>
-                      <span className="text-[10px] font-medium text-zinc-500 mt-2 truncate w-full text-center">
-                        {shortLabel}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* รายละเอียดตัวเลขและสัดส่วน % ของแต่ละหมวด */}
-            <div className="space-y-3 pt-1">
-              {summary.categories.map((cat, idx) => (
-                <div key={cat.id} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`w-2.5 h-2.5 rounded-full ${
-                          cat.amount > 0 ? barShades[idx % barShades.length] : 'bg-zinc-200'
-                        }`}
-                      />
-                      <span className="font-medium text-zinc-800">{cat.name}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-zinc-400">{cat.percent}%</span>
-                      <span className="font-semibold text-zinc-900 min-w-[60px] text-right">
-                        ฿{formatBaht(cat.amount)}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="w-full h-1.5 bg-zinc-100 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        barShades[idx % barShades.length]
-                      }`}
-                      style={{ width: `${cat.percent}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* รายการจ่ายของเดือนที่เลือก */}
-      {summary.monthExpenses.length > 0 && (
-        <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-2.5">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-            Expense Log ({summary.monthExpenses.length})
-          </h3>
-          <div className="space-y-2">
-            {summary.monthExpenses.slice(0, 8).map((tx) => (
-              <div
-                key={tx.id}
-                className="flex items-center justify-between py-1.5 border-b border-zinc-50 last:border-none"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-zinc-800 truncate">{tx.note}</p>
-                  <p className="text-[10px] text-zinc-400">
-                    {pockets[tx.pocketId]?.name || 'General'} • {formatTime(tx.date)}
-                  </p>
-                </div>
-                <span className="text-xs font-semibold text-zinc-900 shrink-0 ml-2">
-                  -฿{formatBaht(tx.amount)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ==========================================
-// 6. แท็บ 2: Shift Closer (โทนขาว-เทา Minimal)
-// ==========================================
-function ShiftTab({ data, onCloseShift, onOpenSettings }) {
-  const [income, setIncome] = useState('800');
-  const [newMileage, setNewMileage] = useState(String(data.mileage + 85));
-  const [checkedPockets, setCheckedPockets] = useState({
-    fuel: false,
-    daily: false,
-    emergency: false,
-    treats: false,
-    bills: false
-  });
-
-  const numIncome = Math.max(0, Number(income) || 0);
-  const numMileage = Number(newMileage) || data.mileage;
-  const tripDistance = Math.max(0, numMileage - data.mileage);
-
-  const splits = useMemo(() => {
-    const res = {};
-    let allocated = 0;
-    POCKET_ORDER.forEach((pid) => {
-      if (pid === 'emergency') return;
-      const amt = Math.floor((numIncome * data.pockets[pid].percent) / 100);
-      res[pid] = amt;
-      allocated += amt;
-    });
-    res.emergency = Math.max(0, numIncome - allocated);
-    return res;
-  }, [numIncome, data.pockets]);
-
-  const togglePocketCheck = (pid) => {
-    setCheckedPockets((prev) => ({ ...prev, [pid]: !prev[pid] }));
-  };
-
-  const allChecked = POCKET_ORDER.every((pid) => checkedPockets[pid]);
-  const projectedFuel = data.pockets.fuel.balance + (splits.fuel || 0);
-  const willExceedCap = projectedFuel > data.fuelCap;
-
-  return (
-    <div className="p-5 space-y-5">
-      <div className="flex items-center justify-between pt-1">
-        <div>
-          <p className="text-[11px] uppercase tracking-widest text-zinc-400 font-medium">
-            End of Day
-          </p>
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Close Shift</h1>
-        </div>
-        <button
-          onClick={onOpenSettings}
-          className="text-xs font-medium text-zinc-600 bg-white px-3 py-1.5 rounded-full border border-zinc-200 hover:text-zinc-900 transition"
-        >
-          Edit Splits
-        </button>
-      </div>
-
-      {/* กรอกรายได้และเลขไมล์ */}
-      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-4">
-        <div>
-          <label className="text-xs font-medium text-zinc-500 block mb-1.5">
-            Shift Earnings (THB)
-          </label>
-          <div className="relative">
-            <span className="absolute left-4 top-1/2 -translate-y-1/2 text-lg font-normal text-zinc-400">
-              ฿
-            </span>
-            <input
-              type="number"
-              value={income}
-              onChange={(e) => setIncome(e.target.value)}
-              placeholder="0"
-              className="w-full pl-9 pr-4 py-3 bg-zinc-50 border border-zinc-200 rounded-2xl text-xl font-semibold text-zinc-900 focus:outline-none focus:border-zinc-900"
-            />
-          </div>
-          <div className="flex gap-1.5 mt-2.5">
-            {[400, 600, 800, 1000, 1200].map((preset) => (
-              <button
-                key={preset}
-                onClick={() => setIncome(String(preset))}
-                className="flex-1 py-1.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 text-xs font-medium text-zinc-600 transition"
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="pt-3 border-t border-zinc-100">
-          <div className="flex justify-between items-center mb-1.5">
-            <label className="text-xs font-medium text-zinc-500">Current Odometer (km)</label>
-            <span className="text-[11px] text-zinc-400">
-              Previous {formatBaht(data.mileage)} km
-            </span>
-          </div>
-          <input
-            type="number"
-            value={newMileage}
-            onChange={(e) => setNewMileage(e.target.value)}
-            className="w-full px-4 py-2.5 bg-zinc-50 border border-zinc-200 rounded-2xl text-base font-semibold text-zinc-900 focus:outline-none focus:border-zinc-900"
-          />
-          {tripDistance > 0 && (
-            <p className="text-[11px] text-zinc-500 mt-1.5">
-              Distance covered today: +{formatBaht(tripDistance)} km
-            </p>
-          )}
-        </div>
-      </div>
-
-      {/* โพยโอนเข้า 5 Cloud Pockets */}
-      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-900">MAKE Allocation Checklist</h2>
-            <p className="text-[11px] text-zinc-400">Check off as you move funds into each pocket</p>
-          </div>
-          <button
-            onClick={() => {
-              const target = !allChecked;
-              const next = {};
-              POCKET_ORDER.forEach((pid) => (next[pid] = target));
-              setCheckedPockets(next);
-            }}
-            className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900"
-          >
-            {allChecked ? 'Clear' : 'Check all'}
-          </button>
-        </div>
-
-        <div className="space-y-2">
-          {POCKET_ORDER.map((pid) => {
-            const p = data.pockets[pid];
-            const amt = splits[pid] || 0;
-            const isChecked = checkedPockets[pid];
-
-            return (
-              <button
-                key={pid}
-                onClick={() => togglePocketCheck(pid)}
-                className={`w-full p-3 rounded-2xl border flex items-center justify-between transition text-left ${
-                  isChecked
-                    ? 'bg-zinc-100/80 border-zinc-300'
-                    : 'bg-zinc-50/70 border-zinc-100 hover:border-zinc-300'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <div
-                    className={`w-5 h-5 rounded-md flex items-center justify-center border transition ${
-                      isChecked
-                        ? 'bg-zinc-900 border-zinc-900 text-white'
-                        : 'bg-white border-zinc-300'
-                    }`}
-                  >
-                    {isChecked && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
-                  </div>
-                  <div>
-                    <p
-                      className={`text-xs font-medium ${
-                        isChecked ? 'line-through text-zinc-400' : 'text-zinc-800'
-                      }`}
-                    >
-                      {p.name}
-                    </p>
-                    <p className="text-[10px] text-zinc-400">{p.percent}% share</p>
-                  </div>
-                </div>
-                <span
-                  className={`text-sm font-semibold ${
-                    isChecked ? 'text-zinc-400' : 'text-zinc-900'
-                  }`}
-                >
-                  +฿{formatBaht(amt)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* แจ้งเตือนล่วงหน้าหากกระเป๋ารถจะทะลุเพดาน Cap */}
-        {willExceedCap && numIncome > 0 && (
-          <div className="p-3.5 rounded-2xl bg-zinc-100 border border-zinc-200 text-xs text-zinc-700">
-            <p className="font-semibold text-zinc-900">Bike & Fuel Cap Reached</p>
-            <p className="text-[11px] text-zinc-500 mt-0.5">
-              New balance ฿{formatBaht(projectedFuel)} exceeds your ฿{formatBaht(data.fuelCap)} cap by{' '}
-              <span className="font-semibold text-zinc-900">
-                ฿{formatBaht(projectedFuel - data.fuelCap)}
-              </span>
-              . Confirm shift to allocate this surplus.
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* ปุ่มยืนยันปิดกะ */}
-      <button
-        onClick={() => onCloseShift(numIncome, numMileage, splits)}
-        disabled={numIncome <= 0}
-        className="w-full py-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-medium text-sm flex items-center justify-center gap-2 active:scale-[0.99] transition"
-      >
-        <CheckCircle2 className="w-4 h-4" />
-        Confirm & Record Shift
-      </button>
-    </div>
-  );
-}
-
-// ==========================================
-// 7. แท็บ 4: Garage (โทนขาว-เทา Minimal)
-// ==========================================
-function GarageTab({
-  data,
-  duePartsCount,
-  onOpenEditMileage,
-  onToggleWeekly,
-  onResetWeekly,
-  onOpenReplacePart,
-  onOpenEditPart,
-  onOpenAddPart
-}) {
-  return (
-    <div className="p-5 space-y-5">
-      <div className="flex items-center justify-between pt-1">
-        <div>
-          <p className="text-[11px] uppercase tracking-widest text-zinc-400 font-medium">
-            Bike Care
-          </p>
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Garage</h1>
-        </div>
-        <button
-          onClick={onOpenAddPart}
-          className="flex items-center gap-1 text-xs font-medium bg-zinc-900 text-white px-3.5 py-2 rounded-full active:scale-95 transition"
-        >
-          <Plus className="w-3.5 h-3.5" /> Add Part
-        </button>
-      </div>
-
-      {/* การ์ดเลขไมล์ปัจจุบัน & งบซ่อมรถ */}
-      <div className="bg-zinc-900 text-white rounded-3xl p-5 flex items-center justify-between">
-        <div>
-          <p className="text-[11px] uppercase tracking-wider text-zinc-400">Current Odometer</p>
-          <div className="flex items-baseline gap-1.5 mt-1">
-            <span className="text-2xl font-semibold tracking-tight">{formatBaht(data.mileage)}</span>
-            <span className="text-xs text-zinc-400">km</span>
-          </div>
-          <p className="text-[11px] text-zinc-300 mt-1.5">
-            Maintenance reserve: ฿{formatBaht(data.pockets.fuel.balance)}
-          </p>
-        </div>
-        <button
-          onClick={onOpenEditMileage}
-          className="px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center gap-1.5 transition"
-        >
-          <Edit3 className="w-3.5 h-3.5" /> Update
-        </button>
-      </div>
-
-      {/* แบนเนอร์แจ้งเตือนรายวันเมื่อมีอะไหล่ถึงรอบเปลี่ยน */}
-      {duePartsCount > 0 && (
-        <div className="p-3.5 rounded-2xl bg-zinc-100 border border-zinc-200 flex items-center gap-2.5 text-xs text-zinc-700">
-          <BellRing className="w-4 h-4 text-zinc-900 shrink-0" />
-          <span>
-            <strong className="font-semibold text-zinc-900">{duePartsCount} item(s)</strong> require
-            attention. Daily reminders stay active until logged as serviced.
-          </span>
-        </div>
-      )}
-
-      {/* เช็กลิสต์ดูแลรถรายสัปดาห์ */}
-      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-zinc-900">Weekly Routine</h2>
-          <button
-            onClick={onResetWeekly}
-            className="text-[11px] text-zinc-400 hover:text-zinc-900 font-medium"
-          >
-            Reset
-          </button>
-        </div>
-        <div className="space-y-1">
-          {data.weeklyChecks.map((item) => (
-            <button
-              key={item.id}
-              onClick={() => onToggleWeekly(item.id)}
-              className="w-full flex items-center gap-2.5 py-2 px-2 rounded-xl hover:bg-zinc-50 text-left transition"
-            >
-              {item.done ? (
-                <CheckCircle2 className="w-4 h-4 text-zinc-900 shrink-0" />
-              ) : (
-                <Circle className="w-4 h-4 text-zinc-300 shrink-0" />
-              )}
-              <span
-                className={`text-xs ${
-                  item.done ? 'line-through text-zinc-400' : 'text-zinc-700 font-medium'
-                }`}
-              >
-                {item.label}
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* รายการอะไหล่ตามเลขไมล์ */}
-      <div className="space-y-2.5">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 px-1">
-          Service Intervals
-        </h2>
-        {data.parts.map((part) => {
-          const meta = getPartStatus(part, data.mileage);
-          return (
-            <div
-              key={part.id}
-              className="bg-white rounded-3xl p-4 border border-zinc-200/80 space-y-3"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-semibold text-zinc-900">{part.name}</span>
-                    <span
-                      className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${meta.badgeClass}`}
-                    >
-                      {meta.label}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 mt-1">
-                    Last {formatBaht(part.lastMileage)} km • Next at{' '}
-                    <span className="text-zinc-700 font-medium">
-                      {formatBaht(meta.nextMileage)} km
-                    </span>
-                  </p>
-                </div>
-
-                <button
-                  onClick={() => onOpenEditPart(part)}
-                  className="p-1.5 text-zinc-300 hover:text-zinc-700 rounded-lg"
-                  title="Edit part"
-                >
-                  <Settings className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* แถบ Progress ระยะทาง */}
-              <div>
-                <div className="flex justify-between text-[11px] mb-1">
-                  <span className="text-zinc-400">Every {formatBaht(part.intervalKm)} km</span>
-                  <span
-                    className={`font-medium ${
-                      meta.status === 'ok' ? 'text-zinc-500' : 'text-zinc-900 font-semibold'
-                    }`}
-                  >
-                    {meta.remaining <= 0
-                      ? `Overdue ${formatBaht(Math.abs(meta.remaining))} km`
-                      : `${formatBaht(meta.remaining)} km left`}
-                  </span>
-                </div>
-                <div className="w-full h-1.5 bg-zinc-100 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${meta.barClass}`}
-                    style={{ width: `${meta.progress}%` }}
-                  />
-                </div>
-              </div>
-
-              <button
-                onClick={() => onOpenReplacePart(part)}
-                className="w-full py-2.5 rounded-xl bg-zinc-50 hover:bg-zinc-900 text-zinc-700 hover:text-white border border-zinc-200/80 hover:border-zinc-900 text-xs font-medium transition"
-              >
-                Mark as Serviced
-              </button>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-// ==========================================
-// 7.5 แท็บ: Tasks & Weekly Habits (โทนขาว-เทา Minimal)
+// 7.5 แท็บ: Tasks (List + Weekly Apple Calendar View) & Habits
 // ==========================================
 function TasksTab({
   todos,
@@ -2416,6 +1939,7 @@ function TasksTab({
   onRequestNotif,
   onTestAlert,
   onOpenAddTodo,
+  onOpenEditTodo,
   onChangeStatus,
   onToggleSubtask,
   onAddSubtask,
@@ -2426,6 +1950,10 @@ function TasksTab({
   onAddHabit,
   onDeleteHabit
 }) {
+  const [viewMode, setViewMode] = useState('list'); // 'list' | 'calendar'
+  const [calWeekOffset, setCalWeekOffset] = useState(0);
+  const [selectedCalDate, setSelectedCalDate] = useState(() => getLocalDateStr(0));
+
   const [statusFilter, setStatusFilter] = useState('all');
   const [showCompleted, setShowCompleted] = useState(false);
   const [expandedIds, setExpandedIds] = useState(() => {
@@ -2460,31 +1988,118 @@ function TasksTab({
     return days;
   }, [weekOffset]);
 
+  // สร้างแถบ 7 วัน (Sun - Sat) สำหรับ Weekly Calendar สไตล์ Apple Calendar
+  const calendarWeekDays = useMemo(() => {
+    const today = new Date();
+    const startOfWeek = new Date(today);
+    startOfWeek.setDate(today.getDate() - today.getDay() + calWeekOffset * 7);
+
+    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const arr = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(startOfWeek);
+      d.setDate(startOfWeek.getDate() + i);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      const dateStr = `${y}-${m}-${day}`;
+      arr.push({
+        dateStr,
+        dayShort: dayNames[d.getDay()],
+        dayNum: d.getDate(),
+        monthShort: d.toLocaleDateString('en-US', { month: 'short' }),
+        isToday: dateStr === getLocalDateStr(0)
+      });
+    }
+    return arr;
+  }, [calWeekOffset]);
+
+  const calendarHours = useMemo(() => {
+    const hrs = [];
+    for (let h = 6; h <= 23; h++) {
+      hrs.push(`${String(h).padStart(2, '0')}:00`);
+    }
+    return hrs;
+  }, []);
+
+  const dayCalendarTasks = useMemo(() => {
+    return todos
+      .filter((t) => isTodoOnDate(t, selectedCalDate))
+      .sort((a, b) => (a.startTime || '99:99').localeCompare(b.startTime || '99:99'));
+  }, [todos, selectedCalDate]);
+
+  // คำนวณตำแหน่ง top และความสูง height (px) ของบล็อกงานตามเวลาเริ่ม-สิ้นสุดจริง (1 ชั่วโมง = 56px)
+  const HOUR_HEIGHT = 56;
+  const START_HOUR = 6;
+  const END_HOUR = 24;
+
+  const positionedCalendarEvents = useMemo(() => {
+    const parseMins = (timeStr, fallbackMins) => {
+      if (!timeStr || !timeStr.includes(':')) return fallbackMins;
+      const [h, m] = timeStr.split(':').map(Number);
+      return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+    };
+
+    const items = dayCalendarTasks.map((ev) => {
+      const startMins = parseMins(ev.startTime, 9 * 60);
+      const rawEndMins = parseMins(ev.endTime, startMins + 60);
+      const endMins = Math.max(startMins + 30, rawEndMins);
+
+      const clampedStart = Math.max(START_HOUR * 60, startMins);
+      const clampedEnd = Math.min(END_HOUR * 60, Math.max(clampedStart + 30, endMins));
+
+      const topPx = ((clampedStart - START_HOUR * 60) / 60) * HOUR_HEIGHT;
+      const heightPx = Math.max(32, ((clampedEnd - clampedStart) / 60) * HOUR_HEIGHT - 2);
+
+      return { ...ev, startMins, endMins, topPx, heightPx, colIndex: 0, totalCols: 1 };
+    });
+
+    // จัดคอลัมน์อัตโนมัติหากมีงานเวลาชน/ซ้อนทับกัน
+    for (let i = 0; i < items.length; i++) {
+      const overlapping = items.filter(
+        (other, idx) =>
+          idx !== i && other.startMins < items[i].endMins && other.endMins > items[i].startMins
+      );
+      if (overlapping.length > 0) {
+        const group = [items[i], ...overlapping].sort((a, b) =>
+          a.startMins !== b.startMins ? a.startMins - b.startMins : a.id.localeCompare(b.id)
+        );
+        items[i].totalCols = group.length;
+        items[i].colIndex = group.findIndex((g) => g.id === items[i].id);
+      }
+    }
+
+    return items;
+  }, [dayCalendarTasks]);
+
   const toggleExpand = (id) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const todayStr = getLocalDateStr(0);
+
   const activeTodos = useMemo(() => {
-    const notDone = todos.filter((t) => t.status !== 'completed');
+    const notDone = todos.filter((t) => !isTodoDoneOnDate(t, todayStr));
     if (statusFilter === 'all') return notDone;
     return notDone.filter((t) => t.status === statusFilter);
-  }, [todos, statusFilter]);
+  }, [todos, statusFilter, todayStr]);
 
   const completedTodos = useMemo(() => {
-    return todos.filter((t) => t.status === 'completed');
-  }, [todos]);
+    return todos.filter((t) => isTodoDoneOnDate(t, todayStr));
+  }, [todos, todayStr]);
 
   const counts = useMemo(() => {
+    const notDone = todos.filter((t) => !isTodoDoneOnDate(t, todayStr));
     return {
-      in_progress: todos.filter((t) => t.status === 'in_progress').length,
-      not_started: todos.filter((t) => t.status === 'not_started').length,
+      in_progress: notDone.filter((t) => t.status === 'in_progress').length,
+      not_started: notDone.filter((t) => t.status === 'not_started').length,
       completed: completedTodos.length
     };
-  }, [todos, completedTodos]);
+  }, [todos, completedTodos, todayStr]);
 
   return (
     <div className="p-5 space-y-5">
-      {/* Header */}
+      {/* Header + ปุ่มสลับ List / Calendar */}
       <div className="flex items-center justify-between pt-1">
         <div>
           <p className="text-[11px] uppercase tracking-widest text-zinc-400 font-medium">
@@ -2492,291 +2107,546 @@ function TasksTab({
           </p>
           <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Tasks & Habits</h1>
         </div>
-        <button
-          onClick={onOpenAddTodo}
-          className="flex items-center gap-1 text-xs font-medium bg-zinc-900 text-white px-3.5 py-2 rounded-full active:scale-95 transition"
-        >
-          <Plus className="w-3.5 h-3.5" /> New Task
-        </button>
+
+        <div className="flex items-center gap-2">
+          <div className="flex bg-zinc-200/70 p-0.5 rounded-full">
+            <button
+              onClick={() => setViewMode('list')}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition ${
+                viewMode === 'list' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-500'
+              }`}
+            >
+              List
+            </button>
+            <button
+              onClick={() => setViewMode('calendar')}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition ${
+                viewMode === 'calendar' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-500'
+              }`}
+            >
+              Calendar
+            </button>
+          </div>
+
+          <button
+            onClick={() =>
+              onOpenAddTodo(viewMode === 'calendar' ? { dueDate: selectedCalDate } : null)
+            }
+            className="flex items-center gap-1 text-xs font-medium bg-zinc-900 text-white px-3 py-2 rounded-full active:scale-95 transition"
+          >
+            <Plus className="w-3.5 h-3.5" /> New
+          </button>
+        </div>
       </div>
 
-      {/* ส่วนที่ 1: Weekly Habits (เรียงย้อนหลังไปทางซ้าย) */}
-      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-3.5">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-900">Weekly Habits</h2>
-            <p className="text-[10px] text-zinc-400">
-              {weekOffset === 0 ? 'Past 7 days (oldest to newest)' : `${weekOffset} week(s) ago`}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setWeekOffset((w) => w + 1)}
-              className="p-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-600"
-              title="Previous week"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => setWeekOffset((w) => Math.max(0, w - 1))}
-              disabled={weekOffset === 0}
-              className="p-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200 disabled:opacity-30 text-zinc-600"
-              title="Next week"
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => setAddingHabit(!addingHabit)}
-              className="ml-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-800 text-[11px] font-medium"
-            >
-              + Habit
-            </button>
-          </div>
-        </div>
-
-        {/* ฟอร์มเพิ่ม Habit ใหม่ */}
-        {addingHabit && (
-          <div className="p-2.5 rounded-2xl bg-zinc-50 border border-zinc-200 flex items-center gap-2">
-            <input
-              type="text"
-              value={newHabitTitle}
-              onChange={(e) => setNewHabitTitle(e.target.value)}
-              placeholder="e.g., Save daily, Drink 2L water"
-              className="flex-1 bg-white border border-zinc-200 rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:border-zinc-900"
-            />
-            <button
-              onClick={() => {
-                if (newHabitTitle.trim()) {
-                  onAddHabit(newHabitTitle, '•');
-                  setNewHabitTitle('');
-                  setAddingHabit(false);
-                }
-              }}
-              className="px-3 py-1.5 rounded-xl bg-zinc-900 text-white text-xs font-medium"
-            >
-              Add
-            </button>
-          </div>
-        )}
-
-        {/* ตารางวันที่ 7 ช่อง */}
-        <div className="space-y-2">
-          <div className="grid grid-cols-[1fr_repeat(7,26px)] gap-1 items-center text-center">
-            <span className="text-left text-[10px] font-medium text-zinc-400">Routine</span>
-            {weekDays.map((d) => (
-              <div key={d.dateStr} className="flex flex-col items-center">
-                <span
-                  className={`text-[9px] font-medium ${
-                    d.isToday ? 'text-zinc-900 font-semibold' : 'text-zinc-400'
-                  }`}
+      {/* ================= มุมมอง CALENDAR (Apple Calendar Style) ================= */}
+      {viewMode === 'calendar' && (
+        <div className="space-y-4">
+          {/* แถบเลือกสัปดาห์และวัน (Sun - Sat) */}
+          <div className="bg-white rounded-3xl p-4 border border-zinc-200/80 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-zinc-900">
+                {calendarWeekDays[0]?.monthShort} {calendarWeekDays[0]?.dayNum} –{' '}
+                {calendarWeekDays[6]?.monthShort} {calendarWeekDays[6]?.dayNum}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => {
+                    setCalWeekOffset(0);
+                    setSelectedCalDate(getLocalDateStr(0));
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 text-[11px] font-medium text-zinc-700"
                 >
-                  {d.dayShort}
-                </span>
-                <span
-                  className={`text-[10px] font-medium w-5 h-5 rounded-full flex items-center justify-center mt-0.5 ${
-                    d.isToday ? 'bg-zinc-900 text-white' : 'text-zinc-500'
-                  }`}
+                  Today
+                </button>
+                <button
+                  onClick={() => setCalWeekOffset((w) => w - 1)}
+                  className="p-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-600"
                 >
-                  {d.dayNum}
-                </span>
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => setCalWeekOffset((w) => w + 1)}
+                  className="p-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-600"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
               </div>
-            ))}
-          </div>
+            </div>
 
-          {habits.length === 0 ? (
-            <p className="text-xs text-zinc-400 text-center py-3">No habits tracked yet</p>
-          ) : (
-            habits.map((hb) => (
-              <div
-                key={hb.id}
-                className="grid grid-cols-[1fr_repeat(7,26px)] gap-1 items-center py-1.5 border-t border-zinc-100"
-              >
-                <div className="flex items-center gap-1.5 min-w-0 pr-1 group">
-                  <span className="text-xs font-medium text-zinc-700 truncate">{hb.title}</span>
+            <div className="grid grid-cols-7 gap-1 text-center">
+              {calendarWeekDays.map((day) => {
+                const isSelected = day.dateStr === selectedCalDate;
+                const hasEvents = todos.some((t) => isTodoOnDate(t, day.dateStr));
+                return (
                   <button
-                    onClick={() => onDeleteHabit(hb.id)}
-                    className="opacity-0 group-hover:opacity-100 text-zinc-300 hover:text-zinc-800 p-0.5 transition shrink-0"
-                    title="Delete habit"
+                    key={day.dateStr}
+                    onClick={() => setSelectedCalDate(day.dateStr)}
+                    className={`py-2 rounded-2xl flex flex-col items-center gap-1 transition ${
+                      isSelected
+                        ? 'bg-zinc-900 text-white'
+                        : day.isToday
+                        ? 'bg-zinc-100 text-zinc-900'
+                        : 'hover:bg-zinc-50 text-zinc-600'
+                    }`}
                   >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-
-                {weekDays.map((d) => {
-                  const isDone = hb.completedDates.includes(d.dateStr);
-                  return (
-                    <button
-                      key={d.dateStr}
-                      onClick={() => onToggleHabitDate(hb.id, d.dateStr)}
-                      title={`${hb.title} (${d.dayShort} ${d.dayNum})`}
-                      className={`w-[26px] h-[26px] rounded-lg flex items-center justify-center transition active:scale-90 ${
-                        isDone
-                          ? 'bg-zinc-900 text-white'
-                          : d.isToday
-                          ? 'bg-zinc-50 border border-dashed border-zinc-400 hover:bg-zinc-100'
-                          : 'bg-zinc-100 hover:bg-zinc-200'
+                    <span
+                      className={`text-[10px] font-medium ${
+                        isSelected ? 'text-zinc-300' : 'text-zinc-400'
                       }`}
                     >
-                      {isDone && <Check className="w-3 h-3 stroke-[2.5]" />}
-                    </button>
+                      {day.dayShort}
+                    </span>
+                    <span className="text-xs font-semibold">{day.dayNum}</span>
+                    <span
+                      className={`w-1 h-1 rounded-full ${
+                        hasEvents
+                          ? isSelected
+                            ? 'bg-white'
+                            : 'bg-zinc-900'
+                          : 'bg-transparent'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* ตารางเวลา Timeline 06:00 - 23:00 น. (บล็อกงานยืดยาวตามช่วงเวลาจริงเหมือน Apple Calendar) */}
+          <div className="bg-white rounded-3xl p-4 border border-zinc-200/80 space-y-2">
+            <div className="flex items-center justify-between pb-1">
+              <span className="text-xs font-semibold text-zinc-900">
+                Schedule • {formatDueDate(selectedCalDate)}
+              </span>
+              <span className="text-[10px] text-zinc-400">Tap any slot to schedule</span>
+            </div>
+
+            <div
+              className="relative select-none"
+              style={{ height: `${calendarHours.length * HOUR_HEIGHT}px` }}
+            >
+              {/* เส้นตารางรายชั่วโมงพื้นหลัง (กดช่องว่างเพื่อสร้างงานตามชั่วโมงนั้นได้ทันที) */}
+              {calendarHours.map((hourStr, idx) => {
+                const hourPrefix = hourStr.slice(0, 2);
+                return (
+                  <div
+                    key={hourStr}
+                    onClick={() => {
+                      const nextHour = String(Math.min(23, Number(hourPrefix) + 1)).padStart(
+                        2,
+                        '0'
+                      );
+                      onOpenAddTodo({
+                        dueDate: selectedCalDate,
+                        startTime: hourStr,
+                        endTime: `${nextHour}:00`,
+                        remindTime: hourStr
+                      });
+                    }}
+                    style={{ top: `${idx * HOUR_HEIGHT}px`, height: `${HOUR_HEIGHT}px` }}
+                    className="absolute inset-x-0 flex items-start gap-2.5 border-t border-zinc-100 hover:bg-zinc-50/90 cursor-pointer transition group"
+                  >
+                    <span className="text-[10px] font-medium text-zinc-400 w-10 pt-1 shrink-0">
+                      {hourStr}
+                    </span>
+                    <div className="flex-1 h-full pt-1">
+                      <span className="opacity-0 group-hover:opacity-100 text-[10px] text-zinc-400 transition">
+                        + Add at {hourStr}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* ชั้นบล็อกงานที่ยืดความสูงตั้งแต่ startTime จนถึง endTime */}
+              <div className="absolute top-0 bottom-0 left-12 right-0 pointer-events-none">
+                {positionedCalendarEvents.map((ev) => {
+                  const isDoneOnSelectedDay = isTodoDoneOnDate(ev, selectedCalDate);
+                  const prio = getPriorityMeta(ev.priority);
+                  const widthPct = 100 / ev.totalCols;
+                  const leftPct = ev.colIndex * widthPct;
+                  const isCompact = ev.heightPx < 48;
+
+                  return (
+                    <div
+                      key={ev.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenEditTodo(ev);
+                      }}
+                      style={{
+                        top: `${ev.topPx}px`,
+                        height: `${ev.heightPx}px`,
+                        left: `calc(${leftPct}% + 2px)`,
+                        width: `calc(${widthPct}% - 4px)`
+                      }}
+                      className={`pointer-events-auto absolute rounded-xl border px-2.5 py-1.5 shadow-xs cursor-pointer overflow-hidden transition flex items-start justify-between gap-1.5 ${
+                        isDoneOnSelectedDay
+                          ? 'bg-zinc-100/95 border-zinc-200 text-zinc-400'
+                          : prio.calCardClass
+                      }`}
+                    >
+                      <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onChangeStatus(
+                              ev.id,
+                              isDoneOnSelectedDay ? 'in_progress' : 'completed',
+                              selectedCalDate
+                            );
+                          }}
+                          className="mt-0.5 shrink-0"
+                          title={
+                            isDoneOnSelectedDay
+                              ? 'Uncheck for this date'
+                              : 'Complete for this date'
+                          }
+                        >
+                          {isDoneOnSelectedDay ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-zinc-500" />
+                          ) : (
+                            <Circle className="w-3.5 h-3.5 opacity-60 hover:opacity-100" />
+                          )}
+                        </button>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${prio.dotClass}`} />
+                            <span
+                              className={`text-xs font-semibold truncate ${
+                                isDoneOnSelectedDay ? 'line-through' : ''
+                              }`}
+                            >
+                              {ev.title}
+                            </span>
+                          </div>
+
+                          {!isCompact && (
+                            <p
+                              className={`text-[10px] mt-0.5 truncate ${
+                                isDoneOnSelectedDay ? 'text-zinc-400' : prio.calSubClass
+                              }`}
+                            >
+                              {ev.startTime || '09:00'} – {ev.endTime || '10:00'}
+                              {ev.repeat && ev.repeat !== 'none' ? ` • ${ev.repeat}` : ''}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {!isCompact && (
+                        <span className="text-[10px] opacity-60 shrink-0">Edit</span>
+                      )}
+                    </div>
                   );
                 })}
               </div>
-            ))
-          )}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* ส่วนที่ 2: ตัวกรองสถานะงาน */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
-          <button
-            onClick={() => setStatusFilter('all')}
-            className={`px-3 py-1.5 rounded-full text-xs font-medium shrink-0 transition ${
-              statusFilter === 'all'
-                ? 'bg-zinc-900 text-white'
-                : 'bg-white text-zinc-600 border border-zinc-200'
-            }`}
-          >
-            All ({counts.in_progress + counts.not_started})
-          </button>
-          <button
-            onClick={() => setStatusFilter('in_progress')}
-            className={`px-3 py-1.5 rounded-full text-xs font-medium shrink-0 transition ${
-              statusFilter === 'in_progress'
-                ? 'bg-zinc-900 text-white'
-                : 'bg-white text-zinc-600 border border-zinc-200'
-            }`}
-          >
-            In Progress ({counts.in_progress})
-          </button>
-          <button
-            onClick={() => setStatusFilter('not_started')}
-            className={`px-3 py-1.5 rounded-full text-xs font-medium shrink-0 transition ${
-              statusFilter === 'not_started'
-                ? 'bg-zinc-900 text-white'
-                : 'bg-white text-zinc-600 border border-zinc-200'
-            }`}
-          >
-            Not Started ({counts.not_started})
-          </button>
-        </div>
+      {/* ================= มุมมอง LIST (Habits + Tasks) ================= */}
+      {viewMode === 'list' && (
+        <>
+          {/* ส่วนที่ 1: Weekly Habits (เรียงย้อนหลังไปทางซ้าย) */}
+          <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-3.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-900">Weekly Habits</h2>
+                <p className="text-[11px] text-zinc-400">Latest day on right, past days left</p>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setWeekOffset((w) => w + 1)}
+                  className="p-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-600"
+                  title="Previous week"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => setWeekOffset((w) => Math.max(0, w - 1))}
+                  disabled={weekOffset === 0}
+                  className="p-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200 disabled:opacity-30 text-zinc-600"
+                  title="Next week"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => setAddingHabit(!addingHabit)}
+                  className="ml-1 px-2.5 py-1 rounded-full bg-zinc-900 text-white text-[11px] font-medium"
+                >
+                  + Habit
+                </button>
+              </div>
+            </div>
 
-        <button
-          onClick={notifPermission === 'granted' ? onTestAlert : onRequestNotif}
-          className="p-2 rounded-full bg-white border border-zinc-200 text-zinc-600 hover:text-zinc-900 shrink-0"
-          title={notifPermission === 'granted' ? 'Test alert' : 'Enable notifications'}
-        >
-          <BellRing className="w-3.5 h-3.5" />
-        </button>
-      </div>
+            {addingHabit && (
+              <div className="flex items-center gap-1.5 pt-1">
+                <input
+                  type="text"
+                  value={newHabitTitle}
+                  onChange={(e) => setNewHabitTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newHabitTitle.trim()) {
+                      onAddHabit(newHabitTitle);
+                      setNewHabitTitle('');
+                      setAddingHabit(false);
+                    }
+                  }}
+                  placeholder="New daily habit..."
+                  className="flex-1 px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs focus:outline-none focus:border-zinc-900"
+                  autoFocus
+                />
+                <button
+                  onClick={() => {
+                    if (newHabitTitle.trim()) {
+                      onAddHabit(newHabitTitle);
+                      setNewHabitTitle('');
+                      setAddingHabit(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-zinc-900 text-white text-xs font-medium"
+                >
+                  Add
+                </button>
+              </div>
+            )}
 
-      {/* ส่วนที่ 3: รายการงานที่ยังไม่เสร็จ + Sub-tasks */}
-      {activeTodos.length === 0 ? (
-        <div className="bg-white rounded-3xl p-8 text-center border border-zinc-200/80">
-          <p className="text-xs font-medium text-zinc-500">No active tasks in this view</p>
-          <p className="text-[11px] text-zinc-400 mt-1">Tap "+ New Task" above to add one</p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {activeTodos.map((todo) => {
-            const subs = todo.subtasks || [];
-            const doneCount = subs.filter((s) => s.done).length;
-            const progressPct = subs.length > 0 ? Math.round((doneCount / subs.length) * 100) : 0;
-            const isExpanded = !!expandedIds[todo.id];
-            const overdue = isOverdueDate(todo.dueDate);
+            {/* หัวตาราง 7 วัน */}
+            <div className="grid grid-cols-[1fr_repeat(7,26px)] items-center gap-1 pt-1 text-center">
+              <span className="text-left text-[10px] font-medium text-zinc-400">Habit</span>
+              {weekDays.map((d) => (
+                <div key={d.dateStr} className="flex flex-col items-center">
+                  <span className="text-[9px] text-zinc-400">{d.dayShort[0]}</span>
+                  <span
+                    className={`text-[10px] font-semibold mt-0.5 ${
+                      d.isToday ? 'text-zinc-900 underline' : 'text-zinc-500'
+                    }`}
+                  >
+                    {d.dayNum}
+                  </span>
+                </div>
+              ))}
+            </div>
 
-            return (
-              <div
-                key={todo.id}
-                className="bg-white rounded-3xl p-4 border border-zinc-200/80 space-y-3"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-3 flex-1 min-w-0">
+            {/* รายการ Habit แต่ละแถว */}
+            <div className="space-y-2">
+              {habits.map((hb) => (
+                <div
+                  key={hb.id}
+                  className="grid grid-cols-[1fr_repeat(7,26px)] items-center gap-1 py-1 group"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 pr-1">
+                    <span className="text-xs shrink-0">{hb.emoji}</span>
+                    <span className="text-xs font-medium text-zinc-800 truncate">{hb.title}</span>
                     <button
-                      onClick={() => onChangeStatus(todo.id, 'completed')}
-                      className="mt-0.5 text-zinc-300 hover:text-zinc-900 transition shrink-0"
-                      title="Complete & hide"
+                      onClick={() => onDeleteHabit(hb.id)}
+                      className="opacity-0 group-hover:opacity-100 text-zinc-300 hover:text-zinc-800 p-0.5 transition shrink-0"
                     >
-                      <Circle className="w-4 h-4" />
+                      <X className="w-3 h-3" />
                     </button>
+                  </div>
 
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 flex-wrap mb-1.5">
+                  {weekDays.map((d) => {
+                    const done = (hb.completedDates || []).includes(d.dateStr);
+                    return (
+                      <button
+                        key={d.dateStr}
+                        onClick={() => onToggleHabitDate(hb.id, d.dateStr)}
+                        className={`w-6 h-6 rounded-lg flex items-center justify-center transition mx-auto ${
+                          done
+                            ? 'bg-zinc-900 text-white'
+                            : 'bg-zinc-100 hover:bg-zinc-200 text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3 h-3" />
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* ส่วนที่ 2: แถบแจ้งเตือน Reminder Bar */}
+          <div className="bg-white rounded-2xl px-4 py-3 border border-zinc-200/80 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Bell className="w-4 h-4 text-zinc-700 shrink-0" />
+              <span className="text-xs text-zinc-600 truncate">
+                {notifPermission === 'granted'
+                  ? 'Browser alerts active'
+                  : 'Enable browser reminders'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {notifPermission !== 'granted' && (
+                <button
+                  onClick={onRequestNotif}
+                  className="px-2.5 py-1 rounded-full bg-zinc-900 text-white text-[11px] font-medium"
+                >
+                  Enable
+                </button>
+              )}
+              <button
+                onClick={onTestAlert}
+                className="px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-medium"
+              >
+                Test Alert
+              </button>
+            </div>
+          </div>
+
+          {/* ส่วนที่ 3: ตัวกรองสถานะและรายการ Tasks */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {[
+              { id: 'all', label: `All (${counts.in_progress + counts.not_started})` },
+              { id: 'in_progress', label: `In Progress (${counts.in_progress})` },
+              { id: 'not_started', label: `Not Started (${counts.not_started})` }
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setStatusFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition ${
+                  statusFilter === tab.id
+                    ? 'bg-zinc-900 text-white'
+                    : 'bg-white border border-zinc-200 text-zinc-600 hover:bg-zinc-50'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {activeTodos.length === 0 ? (
+            <div className="bg-white rounded-3xl p-8 border border-zinc-200/80 text-center">
+              <p className="text-xs text-zinc-400">No tasks in this view.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {activeTodos.map((todo) => {
+                const subs = todo.subtasks || [];
+                const doneCount = subs.filter((s) => s.done).length;
+                const progressPct = subs.length > 0 ? Math.round((doneCount / subs.length) * 100) : 0;
+                const isExpanded = !!expandedIds[todo.id];
+                const prio = getPriorityMeta(todo.priority);
+
+                return (
+                  <div
+                    key={todo.id}
+                    className="bg-white rounded-3xl p-4 border border-zinc-200/80 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
                         <button
-                          onClick={() =>
-                            onChangeStatus(
-                              todo.id,
-                              todo.status === 'in_progress' ? 'not_started' : 'in_progress'
-                            )
-                          }
-                          className={`text-[10px] font-medium px-2 py-0.5 rounded-full border transition ${
-                            todo.status === 'in_progress'
-                              ? 'bg-zinc-900 text-white border-zinc-900'
-                              : 'bg-zinc-100 text-zinc-600 border-zinc-200'
-                          }`}
-                          title="Tap to switch status"
+                          onClick={() => onChangeStatus(todo.id, 'completed', todayStr)}
+                          className="mt-0.5 text-zinc-300 hover:text-zinc-900 transition shrink-0"
+                          title="Complete for today"
                         >
-                          {todo.status === 'in_progress' ? 'In Progress' : 'Not Started'}
+                          <Circle className="w-4 h-4" />
                         </button>
 
-                        {todo.dueDate && (
-                          <span
-                            className={`text-[10px] px-2 py-0.5 rounded-full flex items-center gap-1 ${
-                              overdue
-                                ? 'bg-zinc-200 text-zinc-900 font-semibold'
-                                : 'bg-zinc-50 text-zinc-500 border border-zinc-200/70'
-                            }`}
-                          >
-                            <Calendar className="w-2.5 h-2.5" />
-                            {formatDueDate(todo.dueDate)}
-                          </span>
-                        )}
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`text-[10px] font-medium px-2 py-0.5 rounded-full border flex items-center gap-1 ${prio.badgeClass}`}
+                            >
+                              <span className={`w-1.5 h-1.5 rounded-full ${prio.dotClass}`} />
+                              {prio.label}
+                            </span>
 
-                        {todo.remindTime && (
-                          <button
-                            onClick={() => onToggleRemind(todo.id)}
-                            className={`text-[10px] px-2 py-0.5 rounded-full flex items-center gap-1 border ${
-                              todo.remindEnabled
-                                ? 'bg-zinc-100 text-zinc-800 border-zinc-300'
-                                : 'bg-zinc-50 text-zinc-400 border-zinc-200'
-                            }`}
-                          >
-                            <Clock className="w-2.5 h-2.5" />
-                            {todo.remindTime}
-                          </button>
-                        )}
+                            <button
+                              onClick={() =>
+                                onChangeStatus(
+                                  todo.id,
+                                  todo.status === 'in_progress' ? 'not_started' : 'in_progress',
+                                  todayStr
+                                )
+                              }
+                              className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${
+                                todo.status === 'in_progress'
+                                  ? 'bg-zinc-900 text-white border-zinc-900'
+                                  : 'bg-zinc-100 text-zinc-600 border-zinc-200'
+                              }`}
+                            >
+                              {todo.status === 'in_progress' ? 'In Progress' : 'Not Started'}
+                            </button>
+
+                            {todo.dueDate && (
+                              <span
+                                className={`text-[10px] px-2 py-0.5 rounded-full flex items-center gap-1 border ${
+                                  isOverdueDate(todo.dueDate) && (!todo.repeat || todo.repeat === 'none')
+                                    ? 'bg-zinc-900 text-white border-zinc-900 font-semibold'
+                                    : 'bg-zinc-50 text-zinc-600 border-zinc-200'
+                                }`}
+                              >
+                                <Calendar className="w-2.5 h-2.5" />
+                                {formatDueDate(todo.dueDate)}
+                              </span>
+                            )}
+
+                            {todo.remindTime && (
+                              <button
+                                onClick={() => onToggleRemind(todo.id)}
+                                className={`text-[10px] px-2 py-0.5 rounded-full flex items-center gap-1 border ${
+                                  todo.remindEnabled
+                                    ? 'bg-zinc-100 text-zinc-800 border-zinc-300'
+                                    : 'bg-zinc-50 text-zinc-400 border-zinc-200'
+                                }`}
+                              >
+                                <Clock className="w-2.5 h-2.5" />
+                                {todo.startTime && todo.endTime
+                                  ? `${todo.startTime}-${todo.endTime}`
+                                  : todo.startTime || todo.remindTime}
+                              </button>
+                            )}
+
+                            {todo.repeat && todo.repeat !== 'none' && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-100 text-zinc-700 border border-zinc-200 flex items-center gap-1">
+                                <Repeat className="w-2.5 h-2.5" />
+                                {todo.repeat}
+                                {todo.repeatEndDate ? ` → ${todo.repeatEndDate}` : ''}
+                              </span>
+                            )}
+                          </div>
+
+                          <h3 className="text-sm font-medium text-zinc-900">{todo.title}</h3>
+                          {todo.note && (
+                            <p className="text-[11px] text-zinc-400 mt-0.5">{todo.note}</p>
+                          )}
+                        </div>
                       </div>
 
-                      <h3 className="text-sm font-medium text-zinc-900">{todo.title}</h3>
-                      {todo.note && (
-                        <p className="text-[11px] text-zinc-400 mt-0.5">{todo.note}</p>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          onClick={() => onOpenEditTodo(todo)}
+                          className="p-1.5 text-zinc-400 hover:text-zinc-900 rounded-lg"
+                          title="Edit task / repeat"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => toggleExpand(todo.id)}
+                          className="px-2 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-600 text-[10px] font-medium flex items-center gap-1"
+                        >
+                          <span>{subs.length > 0 ? `${doneCount}/${subs.length}` : 'Steps'}</span>
+                          {isExpanded ? (
+                            <ChevronUp className="w-3 h-3" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3" />
+                          )}
+                        </button>
+                        <button
+                          onClick={() => onDeleteTodo(todo.id)}
+                          className="p-1.5 text-zinc-300 hover:text-zinc-800 rounded-lg"
+                          title="Delete task"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => toggleExpand(todo.id)}
-                      className="px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-600 text-[10px] font-medium flex items-center gap-1"
-                    >
-                      <span>{subs.length > 0 ? `${doneCount}/${subs.length}` : 'Steps'}</span>
-                      {isExpanded ? (
-                        <ChevronUp className="w-3 h-3" />
-                      ) : (
-                        <ChevronDown className="w-3 h-3" />
-                      )}
-                    </button>
-                    <button
-                      onClick={() => onDeleteTodo(todo.id)}
-                      className="p-1.5 text-zinc-300 hover:text-zinc-800 rounded-lg"
-                      title="Delete task"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
 
                 {subs.length > 0 && (
                   <div>
@@ -2871,7 +2741,7 @@ function TasksTab({
           >
             <span className="flex items-center gap-2">
               <Archive className="w-3.5 h-3.5 text-zinc-500" />
-              Completed Tasks ({completedTodos.length})
+              Completed Today ({completedTodos.length})
             </span>
             {showCompleted ? (
               <ChevronUp className="w-4 h-4" />
@@ -2888,9 +2758,9 @@ function TasksTab({
                   className="bg-white/80 rounded-2xl p-3.5 border border-zinc-200/70 flex items-center justify-between gap-2"
                 >
                   <button
-                    onClick={() => onChangeStatus(todo.id, 'in_progress')}
+                    onClick={() => onChangeStatus(todo.id, 'in_progress', todayStr)}
                     className="flex items-start gap-2.5 text-left flex-1 min-w-0"
-                    title="Tap to restore"
+                    title="Tap to restore for today"
                   >
                     <CheckCircle2 className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
                     <div className="min-w-0">
@@ -2898,39 +2768,471 @@ function TasksTab({
                         {todo.title}
                       </p>
                       <p className="text-[10px] text-zinc-400">
-                        Due {formatDueDate(todo.dueDate)} • Tap to restore
+                        {todo.repeat && todo.repeat !== 'none'
+                          ? `Repeats ${todo.repeat} • Resets tomorrow`
+                          : `Due ${formatDueDate(todo.dueDate)} • Tap to restore`}
                       </p>
                     </div>
                   </button>
-                  <button
-                    onClick={() => onDeleteTodo(todo.id)}
-                    className="p-1.5 text-zinc-300 hover:text-zinc-800 rounded-lg"
-                    title="Delete permanently"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => onOpenEditTodo(todo)}
+                      className="p-1.5 text-zinc-400 hover:text-zinc-900 rounded-lg"
+                      title="Edit task"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => onDeleteTodo(todo.id)}
+                      className="p-1.5 text-zinc-300 hover:text-zinc-800 rounded-lg"
+                      title="Delete permanently"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
           )}
         </div>
       )}
+        </>
+      )}
     </div>
   );
 }
 
 // ==========================================
-// 8. Modals ทั้งหมด (โทนขาว-เทา Minimal & ภาษาอังกฤษสละสลวย)
+// 6. แท็บ: Stats (กราฟรายจ่ายรายเดือน)
 // ==========================================
+function StatsTab({ transactions, pockets, onOpenExpense }) {
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
+
+  const monthOptions = useMemo(() => {
+    const opts = [];
+    const base = new Date();
+    for (let i = 0; i < 6; i++) {
+      const d = new Date(base.getFullYear(), base.getMonth() - i, 1);
+      const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+      opts.push({ val, label });
+    }
+    return opts;
+  }, []);
+
+  const { totalSpent, breakdown, monthExpenses } = useMemo(() => {
+    const totals = { daily: 0, fuel: 0, treats: 0, bills: 0, emergency: 0 };
+    let sum = 0;
+    const filtered = transactions.filter((tx) => {
+      if (tx.type !== 'expense' && tx.type !== 'maintenance') return false;
+      const d = new Date(tx.date);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      return key === selectedMonth;
+    });
+
+    filtered.forEach((tx) => {
+      const pid = tx.pocketId || 'daily';
+      totals[pid] = (totals[pid] || 0) + Number(tx.amount || 0);
+      sum += Number(tx.amount || 0);
+    });
+
+    const items = POCKET_ORDER.map((pid) => ({
+      id: pid,
+      name: pockets[pid].name,
+      amount: totals[pid] || 0,
+      pct: sum > 0 ? Math.round(((totals[pid] || 0) / sum) * 100) : 0
+    })).sort((a, b) => b.amount - a.amount);
+
+    return { totalSpent: sum, breakdown: items, monthExpenses: filtered };
+  }, [transactions, pockets, selectedMonth]);
+
+  return (
+    <div className="p-5 space-y-5">
+      <div className="flex items-center justify-between pt-1">
+        <div>
+          <p className="text-[11px] uppercase tracking-widest text-zinc-400 font-medium">
+            Analytics
+          </p>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Monthly Spending</h1>
+        </div>
+        <select
+          value={selectedMonth}
+          onChange={(e) => setSelectedMonth(e.target.value)}
+          className="bg-white border border-zinc-200 rounded-full px-3 py-1.5 text-xs font-medium text-zinc-800 focus:outline-none"
+        >
+          {monthOptions.map((m) => (
+            <option key={m.val} value={m.val}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="bg-white rounded-3xl p-6 border border-zinc-200/80 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <span className="text-xs text-zinc-400">Total Monthly Outflow</span>
+            <p className="text-3xl font-semibold text-zinc-900 mt-1">฿{formatBaht(totalSpent)}</p>
+          </div>
+          <button
+            onClick={onOpenExpense}
+            className="px-3 py-2 rounded-full bg-zinc-900 text-white text-xs font-medium"
+          >
+            + Expense
+          </button>
+        </div>
+
+        <div className="space-y-3 pt-2 border-t border-zinc-100">
+          {breakdown.map((item) => (
+            <div key={item.id} className="space-y-1">
+              <div className="flex justify-between text-xs">
+                <span className="font-medium text-zinc-700">{item.name}</span>
+                <span className="font-semibold text-zinc-900">
+                  ฿{formatBaht(item.amount)} ({item.pct}%)
+                </span>
+              </div>
+              <div className="w-full h-2 bg-zinc-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-zinc-900 rounded-full transition-all duration-500"
+                  style={{ width: `${item.pct}%` }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-3">
+        <h2 className="text-xs font-semibold text-zinc-800">
+          Expense Log ({monthExpenses.length})
+        </h2>
+        {monthExpenses.length === 0 ? (
+          <p className="text-xs text-zinc-400 text-center py-4">No expenses for this month.</p>
+        ) : (
+          <div className="space-y-2">
+            {monthExpenses.map((tx) => (
+              <div
+                key={tx.id}
+                className="flex items-center justify-between py-2 border-b border-zinc-100 last:border-0"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-zinc-800 truncate">{tx.note}</p>
+                  <p className="text-[10px] text-zinc-400">
+                    {pockets[tx.pocketId]?.name} • {formatTime(tx.date)}
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-zinc-900 shrink-0 ml-2">
+                  -฿{formatBaht(tx.amount)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// 7. แท็บ: Shift (ปิดกะ & แบ่งเงินเข้า Pocket)
+// ==========================================
+function ShiftTab({ data, onCloseShift, onOpenSettings }) {
+  const [income, setIncome] = useState('');
+  const [newMileage, setNewMileage] = useState(String(data.mileage));
+  const [enabledPockets, setEnabledPockets] = useState({
+    fuel: true,
+    daily: true,
+    emergency: true,
+    treats: true,
+    bills: true
+  });
+
+  const splits = useMemo(() => {
+    const num = Number(income) || 0;
+    const res = { fuel: 0, daily: 0, emergency: 0, treats: 0, bills: 0 };
+    if (num <= 0) return res;
+
+    const activeIds = POCKET_ORDER.filter((pid) => enabledPockets[pid]);
+    const totalActiveWeight = activeIds.reduce(
+      (sum, pid) => sum + (data.pockets[pid]?.percent || 0),
+      0
+    );
+
+    if (totalActiveWeight <= 0) return res;
+
+    let allocated = 0;
+    activeIds.forEach((pid, idx) => {
+      if (idx === activeIds.length - 1) {
+        res[pid] = Math.max(0, num - allocated);
+      } else {
+        const share = Math.round((num * data.pockets[pid].percent) / totalActiveWeight);
+        res[pid] = share;
+        allocated += share;
+      }
+    });
+    return res;
+  }, [income, enabledPockets, data.pockets]);
+
+  return (
+    <div className="p-5 space-y-5">
+      <div className="flex items-center justify-between pt-1">
+        <div>
+          <p className="text-[11px] uppercase tracking-widest text-zinc-400 font-medium">
+            Income Allocation
+          </p>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Close Shift</h1>
+        </div>
+        <button
+          onClick={onOpenSettings}
+          className="px-3 py-1.5 rounded-full bg-white border border-zinc-200 text-xs font-medium text-zinc-600"
+        >
+          Edit Ratios
+        </button>
+      </div>
+
+      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-4">
+        <div>
+          <label className="text-xs font-medium text-zinc-500 block mb-1">
+            Net Shift Earnings (THB)
+          </label>
+          <input
+            type="number"
+            value={income}
+            onChange={(e) => setIncome(e.target.value)}
+            placeholder="0"
+            className="w-full px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-2xl text-2xl font-semibold text-zinc-900 focus:outline-none focus:border-zinc-900"
+          />
+        </div>
+
+        <div>
+          <label className="text-xs font-medium text-zinc-500 block mb-1">
+            Ending Odometer (km)
+          </label>
+          <input
+            type="number"
+            value={newMileage}
+            onChange={(e) => setNewMileage(e.target.value)}
+            className="w-full px-4 py-2.5 bg-zinc-50 border border-zinc-200 rounded-2xl text-sm font-semibold text-zinc-900"
+          />
+        </div>
+      </div>
+
+      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold text-zinc-800">Pocket Distribution</h2>
+          <span className="text-[10px] text-zinc-400">Tap to toggle pockets</span>
+        </div>
+
+        <div className="space-y-2">
+          {POCKET_ORDER.map((pid) => {
+            const p = data.pockets[pid];
+            const active = enabledPockets[pid];
+            return (
+              <button
+                key={pid}
+                onClick={() => setEnabledPockets((prev) => ({ ...prev, [pid]: !prev[pid] }))}
+                className={`w-full p-3 rounded-2xl border flex items-center justify-between transition ${
+                  active
+                    ? 'bg-zinc-50 border-zinc-300 text-zinc-900'
+                    : 'bg-white border-zinc-100 text-zinc-400'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={`w-4 h-4 rounded flex items-center justify-center ${
+                      active ? 'bg-zinc-900 text-white' : 'border border-zinc-300'
+                    }`}
+                  >
+                    {active && <Check className="w-3 h-3" />}
+                  </div>
+                  <span className="text-xs font-medium">{p.name}</span>
+                  <span className="text-[10px] text-zinc-400">({p.percent}%)</span>
+                </div>
+                <span className="text-xs font-semibold">+฿{formatBaht(splits[pid])}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <button
+        onClick={() => onCloseShift(income, newMileage, splits)}
+        disabled={!income || Number(income) <= 0}
+        className="w-full py-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-semibold text-sm transition"
+      >
+        Confirm & Allocate ฿{formatBaht(income || 0)}
+      </button>
+    </div>
+  );
+}
+
+// ==========================================
+// 7.2 แท็บ: Garage (ดูแลรถ & รอบเปลี่ยนอะไหล่)
+// ==========================================
+function GarageTab({
+  data,
+  duePartsCount,
+  onOpenEditMileage,
+  onToggleWeekly,
+  onResetWeekly,
+  onOpenReplacePart,
+  onOpenEditPart,
+  onOpenAddPart
+}) {
+  return (
+    <div className="p-5 space-y-5">
+      <div className="flex items-center justify-between pt-1">
+        <div>
+          <p className="text-[11px] uppercase tracking-widest text-zinc-400 font-medium">
+            Maintenance
+          </p>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Garage & Service</h1>
+        </div>
+        <button
+          onClick={onOpenAddPart}
+          className="flex items-center gap-1 text-xs font-medium bg-zinc-900 text-white px-3 py-2 rounded-full"
+        >
+          <Plus className="w-3.5 h-3.5" /> Add Part
+        </button>
+      </div>
+
+      {/* การ์ดเลขไมล์ปัจจุบัน */}
+      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 flex items-center justify-between">
+        <div>
+          <span className="text-xs text-zinc-400">Current Odometer</span>
+          <p className="text-2xl font-semibold text-zinc-900 mt-0.5">
+            {formatBaht(data.mileage)} <span className="text-sm font-normal text-zinc-400">km</span>
+          </p>
+        </div>
+        <button
+          onClick={onOpenEditMileage}
+          className="px-3.5 py-2 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-800 text-xs font-medium flex items-center gap-1.5"
+        >
+          <Edit3 className="w-3.5 h-3.5" /> Update
+        </button>
+      </div>
+
+      {/* เช็กลิสต์ตรวจรถประจำสัปดาห์ */}
+      <div className="bg-white rounded-3xl p-5 border border-zinc-200/80 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold text-zinc-800">Weekly Pre-Ride Checklist</h2>
+          <button
+            onClick={onResetWeekly}
+            className="text-[11px] text-zinc-400 hover:text-zinc-800 flex items-center gap-1"
+          >
+            <RotateCcw className="w-3 h-3" /> Reset
+          </button>
+        </div>
+
+        <div className="space-y-2">
+          {data.weeklyChecks.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => onToggleWeekly(item.id)}
+              className="w-full p-2.5 rounded-2xl bg-zinc-50 hover:bg-zinc-100 flex items-center gap-2.5 text-left transition"
+            >
+              {item.done ? (
+                <CheckCircle2 className="w-4 h-4 text-zinc-900 shrink-0" />
+              ) : (
+                <Circle className="w-4 h-4 text-zinc-300 shrink-0" />
+              )}
+              <span
+                className={`text-xs ${
+                  item.done ? 'line-through text-zinc-400' : 'text-zinc-800 font-medium'
+                }`}
+              >
+                {item.label}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* รายการอะไหล่และการบำรุงรักษาตามระยะ */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold text-zinc-800">
+            Service Intervals ({data.parts.length})
+          </h2>
+          {duePartsCount > 0 && (
+            <span className="text-[11px] font-medium text-zinc-900 bg-zinc-200 px-2.5 py-0.5 rounded-full">
+              {duePartsCount} due
+            </span>
+          )}
+        </div>
+
+        <div className="space-y-2.5">
+          {data.parts.map((part) => {
+            const meta = getPartStatus(part, data.mileage);
+            return (
+              <div
+                key={part.id}
+                className="bg-white rounded-3xl p-4 border border-zinc-200/80 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-semibold text-zinc-900 truncate">{part.name}</h3>
+                      <span
+                        className={`text-[10px] font-medium px-2 py-0.5 rounded-full border shrink-0 ${meta.badgeClass}`}
+                      >
+                        {meta.label}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      Last: {formatBaht(part.lastMileage)} km • Next: {formatBaht(meta.nextMileage)} km
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={() => onOpenEditPart(part)}
+                      className="p-2 rounded-xl bg-zinc-100 hover:bg-zinc-200 text-zinc-600"
+                      title="Edit interval"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => onOpenReplacePart(part)}
+                      className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium"
+                    >
+                      Service
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[11px] mb-1">
+                    <span className="text-zinc-400">
+                      {meta.remaining <= 0
+                        ? `Overdue by ${formatBaht(Math.abs(meta.remaining))} km`
+                        : `${formatBaht(meta.remaining)} km remaining`}
+                    </span>
+                    <span className="font-semibold text-zinc-700">{Math.round(meta.progress)}%</span>
+                  </div>
+                  <div className="w-full h-1.5 bg-zinc-100 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${meta.barClass}`}
+                      style={{ width: `${meta.progress}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function ExpenseModal({ pockets, onClose, onSubmit }) {
-  const [selectedPocket, setSelectedPocket] = useState('daily');
+  const [pocketId, setPocketId] = useState('daily');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
-  const [unlockConfirmed, setUnlockConfirmed] = useState(false);
-
-  const pocket = pockets[selectedPocket];
-  const isLockedWarning = pocket.isLocked && !unlockConfirmed;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -2943,87 +3245,63 @@ function ExpenseModal({ pockets, onClose, onSubmit }) {
         </div>
 
         <div>
-          <label className="text-xs font-medium text-zinc-500 block mb-2">Select Pocket</label>
+          <label className="text-xs font-medium text-zinc-500 block mb-1.5">Select Pocket</label>
           <div className="grid grid-cols-2 gap-2">
             {POCKET_ORDER.map((pid) => {
               const p = pockets[pid];
-              const active = selectedPocket === pid;
+              const selected = pocketId === pid;
               return (
                 <button
                   key={pid}
-                  onClick={() => {
-                    setSelectedPocket(pid);
-                    setUnlockConfirmed(false);
-                  }}
-                  className={`p-3 rounded-2xl border text-left transition ${
-                    active
-                      ? 'border-zinc-900 bg-zinc-50'
-                      : 'border-zinc-200 hover:border-zinc-300'
+                  type="button"
+                  onClick={() => setPocketId(pid)}
+                  className={`p-2.5 rounded-2xl border text-left transition ${
+                    selected
+                      ? 'border-zinc-900 bg-zinc-900 text-white'
+                      : 'border-zinc-200 bg-zinc-50 text-zinc-800 hover:bg-zinc-100'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-zinc-900 truncate">{p.name}</p>
-                    {p.isLocked && <Lock className="w-3 h-3 text-zinc-400 shrink-0" />}
-                  </div>
-                  <p className="text-[11px] text-zinc-500 mt-1">฿{formatBaht(p.balance)}</p>
+                  <p className="text-xs font-semibold truncate">{p.name}</p>
+                  <p className={`text-[10px] mt-0.5 ${selected ? 'text-zinc-300' : 'text-zinc-400'}`}>
+                    ฿{formatBaht(p.balance)}
+                  </p>
                 </button>
               );
             })}
           </div>
         </div>
 
-        {isLockedWarning && (
-          <div className="p-3.5 rounded-2xl bg-zinc-100 border border-zinc-200 space-y-2">
-            <div className="flex items-center gap-2 text-zinc-900 text-xs font-semibold">
-              <AlertTriangle className="w-4 h-4 text-zinc-700 shrink-0" />
-              This pocket is locked
-            </div>
-            <p className="text-[11px] text-zinc-500">
-              Confirm that this is a genuine emergency before unlocking.
-            </p>
-            <button
-              onClick={() => setUnlockConfirmed(true)}
-              className="w-full py-2 rounded-xl bg-zinc-900 text-white text-xs font-medium"
-            >
-              Unlock Temporarily
-            </button>
-          </div>
-        )}
+        <div>
+          <label className="text-xs font-medium text-zinc-500 block mb-1">Amount (THB)</label>
+          <input
+            type="number"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            placeholder="0"
+            className="w-full px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-2xl text-xl font-semibold text-zinc-900 focus:outline-none focus:border-zinc-900"
+            autoFocus
+          />
+        </div>
 
-        {!isLockedWarning && (
-          <>
-            <div>
-              <label className="text-xs font-medium text-zinc-500 block mb-1">Amount (THB)</label>
-              <input
-                type="number"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="0"
-                className="w-full px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-2xl text-xl font-semibold text-zinc-900 focus:outline-none focus:border-zinc-900"
-                autoFocus
-              />
-            </div>
+        <div>
+          <label className="text-xs font-medium text-zinc-500 block mb-1">Note (Optional)</label>
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="e.g., Lunch, Fuel refill"
+            className="w-full px-4 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs"
+          />
+        </div>
 
-            <div>
-              <label className="text-xs font-medium text-zinc-500 block mb-1">Note</label>
-              <input
-                type="text"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="e.g., Lunch, Fuel refill, Coffee"
-                className="w-full px-4 py-2.5 bg-zinc-50 border border-zinc-200 rounded-2xl text-sm focus:outline-none focus:border-zinc-900"
-              />
-            </div>
-
-            <button
-              onClick={() => onSubmit(selectedPocket, amount, note)}
-              disabled={!amount || Number(amount) <= 0}
-              className="w-full py-3.5 rounded-2xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-medium text-sm transition"
-            >
-              Confirm Expense ฿{formatBaht(amount || 0)}
-            </button>
-          </>
-        )}
+        <button
+          type="button"
+          onClick={() => onSubmit(pocketId, amount, note)}
+          disabled={!amount || Number(amount) <= 0}
+          className="w-full py-3.5 rounded-2xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-medium text-sm"
+        >
+          Confirm Expense
+        </button>
       </div>
     </div>
   );
@@ -3223,15 +3501,15 @@ function EditPartModal({ part, currentMileage, onClose, onSave, onDelete }) {
           disabled={!name.trim()}
           className="w-full py-3 rounded-2xl bg-zinc-900 disabled:opacity-40 text-white font-medium text-sm"
         >
-          Save Item
+          Save Maintenance Item
         </button>
 
         {part && (
           <button
             onClick={() => onDelete(part.id)}
-            className="w-full py-2 text-xs font-medium text-zinc-400 hover:text-zinc-900"
+            className="w-full py-2.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 text-zinc-600 text-xs font-medium"
           >
-            Remove this item
+            Delete Item
           </button>
         )}
       </div>
@@ -3243,24 +3521,31 @@ function EditMileageModal({ currentMileage, onClose, onSave }) {
   const [val, setVal] = useState(String(currentMileage));
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white w-full max-w-sm rounded-3xl p-5 space-y-4">
+    <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-zinc-900">Update Odometer</h3>
           <button onClick={onClose} className="p-1.5 rounded-full bg-zinc-100 text-zinc-500">
             <X className="w-4 h-4" />
           </button>
         </div>
-        <input
-          type="number"
-          value={val}
-          onChange={(e) => setVal(e.target.value)}
-          className="w-full px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-2xl text-xl font-semibold text-center"
-          autoFocus
-        />
+
+        <div>
+          <label className="text-xs font-medium text-zinc-500 block mb-1">
+            Current Odometer (km)
+          </label>
+          <input
+            type="number"
+            value={val}
+            onChange={(e) => setVal(e.target.value)}
+            className="w-full px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-2xl text-xl font-semibold text-zinc-900"
+            autoFocus
+          />
+        </div>
+
         <button
-          onClick={() => onSave(Math.max(0, Number(val) || currentMileage))}
-          className="w-full py-3 rounded-2xl bg-zinc-900 text-white font-medium text-sm"
+          onClick={() => onSave(Number(val) || currentMileage)}
+          className="w-full py-3.5 rounded-2xl bg-zinc-900 text-white font-medium text-sm"
         >
           Save Odometer
         </button>
@@ -3269,15 +3554,29 @@ function EditMileageModal({ currentMileage, onClose, onSave }) {
   );
 }
 
-function AddTodoModal({ onClose, onAdd }) {
-  const [title, setTitle] = useState('');
-  const [status, setStatus] = useState('in_progress');
-  const [dueDate, setDueDate] = useState(getLocalDateStr(0));
-  const [remindTime, setRemindTime] = useState('21:00');
-  const [remindEnabled, setRemindEnabled] = useState(true);
-  const [note, setNote] = useState('');
+function TodoFormModal({ initialTodo, prefill, onClose, onSubmit, onDelete }) {
+  const isEditing = !!initialTodo;
+  const [title, setTitle] = useState(initialTodo?.title || '');
+  const [priority, setPriority] = useState(initialTodo?.priority || 'medium'); // 'high' | 'medium' | 'low'
+  const [status, setStatus] = useState(initialTodo?.status || 'in_progress');
+  const [dueDate, setDueDate] = useState(
+    initialTodo?.dueDate || prefill?.dueDate || getLocalDateStr(0)
+  );
+  const [startTime, setStartTime] = useState(
+    initialTodo?.startTime || prefill?.startTime || '09:00'
+  );
+  const [endTime, setEndTime] = useState(initialTodo?.endTime || prefill?.endTime || '10:30');
+  const [repeat, setRepeat] = useState(initialTodo?.repeat || 'none'); // 'none' | 'daily' | 'weekly' | 'monthly'
+  const [repeatEndDate, setRepeatEndDate] = useState(initialTodo?.repeatEndDate || '');
+  const [remindTime, setRemindTime] = useState(
+    initialTodo?.remindTime || prefill?.remindTime || '08:45'
+  );
+  const [remindEnabled, setRemindEnabled] = useState(
+    initialTodo ? Boolean(initialTodo.remindEnabled) : true
+  );
+  const [note, setNote] = useState(initialTodo?.note || '');
   const [subtaskInput, setSubtaskInput] = useState('');
-  const [subtasks, setSubtasks] = useState([]);
+  const [subtasks, setSubtasks] = useState(initialTodo?.subtasks || []);
 
   const handleAddSubItem = () => {
     if (!subtaskInput.trim()) return;
@@ -3290,10 +3589,17 @@ function AddTodoModal({ onClose, onAdd }) {
 
   const handleSubmit = () => {
     if (!title.trim()) return;
-    onAdd({
+    onSubmit({
+      ...(initialTodo || {}),
       title: title.trim(),
+      priority,
       status,
       dueDate,
+      startTime,
+      endTime,
+      repeat,
+      repeatEndDate: repeat !== 'none' ? repeatEndDate : '',
+      completedDates: repeat !== 'none' ? initialTodo?.completedDates || [] : [],
       remindTime,
       remindEnabled,
       note: note.trim(),
@@ -3305,14 +3611,16 @@ function AddTodoModal({ onClose, onAdd }) {
     <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold text-zinc-900">New Task</h3>
+          <h3 className="text-base font-semibold text-zinc-900">
+            {isEditing ? 'Edit Task / Event' : 'New Task / Event'}
+          </h3>
           <button onClick={onClose} className="p-1.5 rounded-full bg-zinc-100 text-zinc-500">
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div>
-          <label className="text-xs font-medium text-zinc-500 block mb-1">Task Title</label>
+          <label className="text-xs font-medium text-zinc-500 block mb-1">Title</label>
           <input
             type="text"
             value={title}
@@ -3323,11 +3631,36 @@ function AddTodoModal({ onClose, onAdd }) {
           />
         </div>
 
+        {/* ระดับความสำคัญตามสี (แดง / เหลือง / เขียว) */}
+        <div>
+          <label className="text-xs font-medium text-zinc-500 block mb-1.5">Priority Level</label>
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              { id: 'high', label: 'High (แดง)', dot: 'bg-red-500', active: 'border-red-500 bg-red-50 text-red-900' },
+              { id: 'medium', label: 'Medium (เหลือง)', dot: 'bg-amber-400', active: 'border-amber-500 bg-amber-50 text-amber-900' },
+              { id: 'low', label: 'Low (เขียว)', dot: 'bg-emerald-500', active: 'border-emerald-500 bg-emerald-50 text-emerald-900' }
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setPriority(p.id)}
+                className={`py-2 px-2.5 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 transition ${
+                  priority === p.id ? p.active : 'border-zinc-200 bg-white text-zinc-600'
+                }`}
+              >
+                <span className={`w-2.5 h-2.5 rounded-full ${p.dot}`} />
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="grid grid-cols-2 gap-2.5">
           <div>
             <label className="text-xs font-medium text-zinc-500 block mb-1">Status</label>
             <div className="grid grid-cols-2 gap-1.5">
               <button
+                type="button"
                 onClick={() => setStatus('in_progress')}
                 className={`py-2 px-2 rounded-xl border text-[11px] font-medium transition ${
                   status === 'in_progress'
@@ -3338,6 +3671,7 @@ function AddTodoModal({ onClose, onAdd }) {
                 In Progress
               </button>
               <button
+                type="button"
                 onClick={() => setStatus('not_started')}
                 className={`py-2 px-2 rounded-xl border text-[11px] font-medium transition ${
                   status === 'not_started'
@@ -3351,7 +3685,7 @@ function AddTodoModal({ onClose, onAdd }) {
           </div>
 
           <div>
-            <label className="text-xs font-medium text-zinc-500 block mb-1">Due Date</label>
+            <label className="text-xs font-medium text-zinc-500 block mb-1">Start Date</label>
             <input
               type="date"
               value={dueDate}
@@ -3359,6 +3693,87 @@ function AddTodoModal({ onClose, onAdd }) {
               className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-medium text-zinc-800"
             />
           </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label className="text-xs font-medium text-zinc-500 block mb-1">Start Time</label>
+            <input
+              type="time"
+              value={startTime}
+              onChange={(e) => setStartTime(e.target.value)}
+              className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-semibold text-zinc-800"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-zinc-500 block mb-1">End Time</label>
+            <input
+              type="time"
+              value={endTime}
+              onChange={(e) => setEndTime(e.target.value)}
+              className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-semibold text-zinc-800"
+            />
+          </div>
+        </div>
+
+        {/* ตั้งค่า Repeat (ทุกวัน / ทุกสัปดาห์ / ทุกเดือน) และวันที่หยุดทำซ้ำ */}
+        <div className="p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200/80 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <Repeat className="w-3.5 h-3.5 text-zinc-700" />
+              <span className="text-xs font-medium text-zinc-800">Repeat Schedule</span>
+            </div>
+            {repeat !== 'none' && (
+              <span className="text-[10px] text-zinc-500">Resets daily automatically</span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-4 gap-1.5">
+            {[
+              { id: 'none', label: 'Never' },
+              { id: 'daily', label: 'Daily' },
+              { id: 'weekly', label: 'Weekly' },
+              { id: 'monthly', label: 'Monthly' }
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setRepeat(opt.id)}
+                className={`py-1.5 rounded-xl border text-[11px] font-medium transition ${
+                  repeat === opt.id
+                    ? 'border-zinc-900 bg-zinc-900 text-white'
+                    : 'bg-white border-zinc-200 text-zinc-600'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {repeat !== 'none' && (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] text-zinc-500">Stop Repeating On (Optional)</span>
+              <div className="flex items-center gap-1">
+                <input
+                  type="date"
+                  value={repeatEndDate}
+                  min={dueDate}
+                  onChange={(e) => setRepeatEndDate(e.target.value)}
+                  className="px-2.5 py-1 bg-white border border-zinc-200 rounded-xl text-xs font-medium text-zinc-800"
+                />
+                {repeatEndDate && (
+                  <button
+                    type="button"
+                    onClick={() => setRepeatEndDate('')}
+                    className="p-1 text-zinc-400 hover:text-zinc-800"
+                    title="Clear end date"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200/80 space-y-2">
@@ -3384,6 +3799,7 @@ function AddTodoModal({ onClose, onAdd }) {
               className="flex-1 px-3 py-1.5 bg-white border border-zinc-200 rounded-xl text-xs focus:outline-none focus:border-zinc-900"
             />
             <button
+              type="button"
               onClick={handleAddSubItem}
               className="px-3 py-1.5 rounded-xl bg-zinc-900 text-white text-xs font-medium"
             >
@@ -3402,6 +3818,7 @@ function AddTodoModal({ onClose, onAdd }) {
                     {idx + 1}. {st.text}
                   </span>
                   <button
+                    type="button"
                     onClick={() => setSubtasks((prev) => prev.filter((item) => item.id !== st.id))}
                     className="text-zinc-300 hover:text-zinc-800 p-0.5"
                   >
@@ -3420,6 +3837,7 @@ function AddTodoModal({ onClose, onAdd }) {
               <span className="text-xs font-medium text-zinc-800">Scheduled Alert</span>
             </div>
             <button
+              type="button"
               onClick={() => setRemindEnabled(!remindEnabled)}
               className={`w-10 h-5 rounded-full transition p-0.5 ${
                 remindEnabled ? 'bg-zinc-900' : 'bg-zinc-300'
@@ -3458,12 +3876,23 @@ function AddTodoModal({ onClose, onAdd }) {
         </div>
 
         <button
+          type="button"
           onClick={handleSubmit}
           disabled={!title.trim()}
           className="w-full py-3.5 rounded-2xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-medium text-sm"
         >
-          Create Task
+          {isEditing ? 'Save Changes' : 'Create Task'}
         </button>
+
+        {isEditing && onDelete && (
+          <button
+            type="button"
+            onClick={() => onDelete(initialTodo.id)}
+            className="w-full py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 text-xs font-medium flex items-center justify-center gap-1.5"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Delete Task / Repeat Schedule
+          </button>
+        )}
       </div>
     </div>
   );
